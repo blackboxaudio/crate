@@ -72,17 +72,19 @@ const VISIONOS_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3
 /// Fallback chain of YouTube innertube clients, ordered by preference.
 ///
 /// Mirrors the unauthenticated defaults of yt-dlp's `INNERTUBE_CLIENTS` table
-/// (`yt_dlp/extractor/youtube/_base.py`, release 2026.08.19). When YouTube breaks a client,
+/// (`yt_dlp/extractor/youtube/_base.py`, release 2026.12.12). When YouTube breaks a client,
 /// that table is the first place to look; `scripts/yt-probe.mjs` exercises this exact chain
 /// outside the app.
 ///
 /// - VISIONOS: yt-dlp's primary default since 2026.08. Needs no PO token and no JS player:
 ///   its stream URLs are direct (no `signatureCipher`, no throttling `n` parameter) and the
 ///   CDN serves them to any user-agent, so they work through the proxy with no transformation.
-/// - ANDROID_VR: last-resort fallback. yt-dlp dropped it from its defaults in 2026.08 because
-///   YouTube intermittently enforces PO tokens on it, but it still answers for some videos the
-///   visionOS client refuses. Version must stay ≤ 1.65: newer versions only return SABR
-///   (URL-less) formats.
+/// - IOS_PRODUCER: fallback for when YouTube bot-checks the visionOS client or its CDN refuses
+///   that client's URLs. Also direct URLs with no PO token, and it still answers for visitor
+///   identities the visionOS client rejects.
+///
+/// ANDROID_VR must not come back without a PO token: since 2026.08 it answers `OK` with URLs
+/// the CDN refuses past the first megabyte.
 ///
 /// Web clients (WEB, WEB_EMBEDDED_PLAYER, MWEB, TVHTML5) are deliberately absent: since mid
 /// 2026 they return SABR-only streaming data without a PO token, which the app cannot mint.
@@ -101,17 +103,16 @@ pub(crate) const YT_CLIENTS: &[YtClientConfig] = &[
         ]),
     },
     YtClientConfig {
-        client_name: "ANDROID_VR",
-        client_id: "28",
-        client_version: "1.65.10",
-        user_agent: "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-        browser_compatible: false,
+        client_name: "IOS_PRODUCER",
+        client_id: "92",
+        client_version: "0.147.945",
+        user_agent: "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+        browser_compatible: true,
         extra_context: Some(&[
-            ("deviceMake", "Oculus"),
-            ("deviceModel", "Quest 3"),
-            ("osName", "Android"),
-            ("osVersion", "12L"),
-            ("androidSdkVersion", "32"),
+            ("deviceMake", "Apple"),
+            ("deviceModel", "iPhone16,2"),
+            ("osName", "iPhone"),
+            ("osVersion", "18.3.2.22D82"),
         ]),
     },
 ];
@@ -334,13 +335,6 @@ pub(crate) async fn fetch_yt_player_response_with_config(
     if let Some(extras) = config.extra_context {
         let obj = client_ctx.as_object_mut().unwrap();
         for (key, value) in extras {
-            // androidSdkVersion is an integer, not a string
-            if *key == "androidSdkVersion" {
-                if let Ok(v) = value.parse::<u32>() {
-                    obj.insert(key.to_string(), serde_json::json!(v));
-                    continue;
-                }
-            }
             obj.insert(key.to_string(), serde_json::json!(value));
         }
         // Include the user-agent in the JSON body for native app clients (matches yt-dlp)

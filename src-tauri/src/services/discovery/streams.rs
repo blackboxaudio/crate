@@ -566,6 +566,10 @@ pub async fn extract_youtube_streams(url: &str) -> Result<Vec<StreamInfo>> {
 /// [`metadata::yt_session`]; a `LOGIN_REQUIRED` answer (YouTube's "Sign in to confirm you're
 /// not a bot") means the session's visitor identity is burned, so the session is replaced and
 /// the client retried once before moving down the chain. Transport errors also get one retry.
+///
+/// An `OK` answer is not proof of a playable stream, so each URL is checked against the CDN
+/// before it is returned. A refusal replaces the session too: refusals can apply to every
+/// video requested under one visitor identity, which would otherwise be reused for hours.
 pub async fn extract_single_youtube_stream(video_id: &str, position: i32) -> Result<StreamInfo> {
     const MAX_ATTEMPTS: u32 = 2;
 
@@ -616,7 +620,18 @@ pub async fn extract_single_youtube_stream(video_id: &str, position: i32) -> Res
 
             if status == "OK" {
                 match select_audio_stream(&player, config, video_id, position) {
-                    Ok(stream) => return Ok(stream),
+                    Ok(stream) => match check_cdn_access(&client, &stream.stream_url).await {
+                        Ok(()) => return Ok(stream),
+                        Err(e) => {
+                            log::warn!(
+                                "YouTube {} client stream for {video_id} is unusable: {e}",
+                                config.client_name,
+                            );
+                            last_error = e;
+                            session = metadata::reset_yt_session(&session).await;
+                            break;
+                        }
+                    },
                     Err(e) => {
                         last_error = e;
                         break;
@@ -648,13 +663,47 @@ pub async fn extract_single_youtube_stream(video_id: &str, position: i32) -> Res
     Err(last_error)
 }
 
+/// Byte offset for [`check_cdn_access`]: just past the first megabyte, which YouTube's CDN
+/// serves even for streams it refuses to serve in full, or the last byte of a shorter file.
+pub(crate) fn cdn_check_offset(stream_url: &str) -> u64 {
+    const PAST_FREE_PREFIX: u64 = 1024 * 1024;
+
+    metadata::extract_query_param(stream_url, "clen")
+        .and_then(|len| len.parse::<u64>().ok())
+        .map_or(0, |len| PAST_FREE_PREFIX.min(len.saturating_sub(1)))
+}
+
+/// Confirm the CDN will serve a stream by requesting a single byte of it. Only an HTTP error
+/// status counts as a refusal: a transport error says nothing about the URL, and the proxy
+/// surfaces it if it persists.
+async fn check_cdn_access(client: &reqwest::Client, stream_url: &str) -> Result<()> {
+    let offset = cdn_check_offset(stream_url);
+    match client
+        .get(stream_url)
+        .header("Range", format!("bytes={offset}-{offset}"))
+        .timeout(std::time::Duration::from_secs(5))
+        .send()
+        .await
+    {
+        Ok(resp) if !resp.status().is_success() => Err(CrateError::Discovery(format!(
+            "YouTube CDN refused the stream ({})",
+            resp.status()
+        ))),
+        Ok(_) => Ok(()),
+        Err(e) => {
+            log::debug!("YouTube CDN check inconclusive: {e}");
+            Ok(())
+        }
+    }
+}
+
 /// Pick the audio stream to play from an `OK` player response.
 ///
 /// Prefers itag 140 (audio/mp4 AAC 128kbps) for the widest decoder support, falling back to
 /// any audio-only format that carries a direct URL. Formats that only offer a
 /// `signatureCipher` are skipped: deciphering needs the JS player, which the clients in the
 /// chain don't require, so seeing one means the chain needs revisiting against yt-dlp.
-fn select_audio_stream(
+pub(crate) fn select_audio_stream(
     player: &serde_json::Value,
     config: &metadata::YtClientConfig,
     video_id: &str,

@@ -12,9 +12,15 @@
 //! reports those as warnings instead of opening an issue.
 
 use super::discogs::fetch_discogs;
-use super::youtube::{extract_playlist_videos, parse_playlist_header, parse_yt_initial_data};
+use super::youtube::{
+    build_yt_client_with_config, extract_playlist_videos, fetch_yt_player_response_with_config,
+    parse_playlist_header, parse_yt_initial_data, yt_session, YT_CLIENTS,
+};
 use super::{build_client, YT_CONSENT_COOKIE};
-use crate::services::discovery::streams::extract_single_youtube_stream;
+use crate::proxy::download_stream_to_disk;
+use crate::services::discovery::streams::{
+    cdn_check_offset, extract_single_youtube_stream, select_audio_stream,
+};
 
 /// Stable, non-age-gated, non-kids uploads; the last two are what Discogs release 249504 links.
 const CANARY_VIDEO_IDS: &[&str] = &["dQw4w9WgXcQ", "7FwDP17XPlk", "hTWKbfoikeg"];
@@ -40,9 +46,10 @@ async fn canary_youtube_stream_extraction() {
         match extract_single_youtube_stream(video_id, 1).await {
             Ok(stream) => {
                 let client = build_client().expect("client");
+                let offset = cdn_check_offset(&stream.stream_url);
                 let mut req = client
                     .get(&stream.stream_url)
-                    .header("Range", "bytes=0-1023");
+                    .header("Range", format!("bytes={offset}-{offset}"));
                 if let Some(ua) = &stream.proxy_ua {
                     req = req.header("User-Agent", ua);
                 }
@@ -85,6 +92,66 @@ async fn canary_youtube_stream_extraction() {
         bot_checks.len() < CANARY_VIDEO_IDS.len(),
         "INCONCLUSIVE: every video hit YouTube's bot check from this IP:\n{}",
         bot_checks.join("\n")
+    );
+}
+
+/// Downloads a whole track through every client in the chain, using the proxy's own downloader.
+/// The fallback is otherwise only exercised once the primary breaks, which is how a dead one
+/// went unnoticed. Files are kept in `$CRATE_CANARY_OUT` when it is set.
+#[tokio::test]
+#[ignore]
+async fn canary_youtube_full_download_per_client() {
+    let keep_dir = std::env::var_os("CRATE_CANARY_OUT").map(std::path::PathBuf::from);
+    let out_dir = keep_dir.clone().unwrap_or_else(std::env::temp_dir);
+    let video_id = std::env::var("CRATE_CANARY_VIDEO").unwrap_or(CANARY_VIDEO_IDS[0].to_string());
+    let download_client = build_client().expect("client");
+    let mut failures = Vec::new();
+
+    for config in YT_CLIENTS {
+        let name = config.client_name;
+        let session = yt_session().await;
+        let client =
+            build_yt_client_with_config(config, Some(session.jar.clone())).expect("client");
+        let player =
+            fetch_yt_player_response_with_config(&client, &video_id, config, &session.visitor_data)
+                .await
+                .expect("player response");
+
+        let status = player["playabilityStatus"]["status"].as_str();
+        if status == Some("LOGIN_REQUIRED") {
+            println!("{name}: INCONCLUSIVE, bot check from this IP");
+            continue;
+        }
+        let stream = match select_audio_stream(&player, config, &video_id, 1) {
+            Ok(stream) => stream,
+            Err(e) => {
+                failures.push(format!("{name}: {status:?}: {e}"));
+                continue;
+            }
+        };
+
+        let expected = super::extract_query_param(&stream.stream_url, "clen")
+            .and_then(|len| len.parse::<u64>().ok());
+        let dest = out_dir.join(format!("crate-canary-{video_id}-{name}.m4a"));
+        let ua = stream.proxy_ua.as_deref().unwrap_or_default();
+        match download_stream_to_disk(&download_client, &stream.stream_url, ua, &dest).await {
+            Ok((content_type, size)) => {
+                println!("{name}: {size} bytes of {expected:?} ({content_type})");
+                if expected.is_some_and(|len| len != size) {
+                    failures.push(format!("{name}: got {size} bytes of {expected:?}"));
+                }
+            }
+            Err(e) => failures.push(format!("{name}: {e}")),
+        }
+        if keep_dir.is_none() {
+            let _ = std::fs::remove_file(&dest);
+        }
+    }
+
+    assert!(
+        failures.is_empty(),
+        "YouTube client chain has a broken client:\n{}",
+        failures.join("\n")
     );
 }
 
