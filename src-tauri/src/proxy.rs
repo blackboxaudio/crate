@@ -179,14 +179,9 @@ async fn proxy_http_handler_inner(
             tokio::spawn(async move {
                 let discovery = state_clone.app_handle.state::<DiscoveryService>();
                 let file_path = discovery.audio_cache_path(&rid, tp);
-                let success = match download_stream_to_disk(
-                    &state_clone.client,
-                    &url,
-                    &proxy_ua,
-                    &file_path,
-                )
-                .await
-                {
+                let client = &state_clone.client;
+                let result = download_stream_to_disk(client, &url, &proxy_ua, &file_path).await;
+                let success = match result {
                     Ok((content_type, size)) => {
                         if let Err(e) =
                             discovery.save_audio_cache_entry(&rid, tp, &content_type, size as i64)

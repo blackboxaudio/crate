@@ -1,11 +1,13 @@
 //! Live canaries for the third-party discovery sources whose protocols change under us.
 //!
-//! These hit the real YouTube and Discogs endpoints, so they are `#[ignore]`d and run on
+//! These hit the real Bandcamp, SoundCloud, YouTube and Discogs endpoints, so they are `#[ignore]`d and run on
 //! demand or from the scheduled `ci.canary.yml` workflow:
 //!
 //! ```sh
 //! cd src-tauri && cargo test --features desktop -- --ignored canary_
 //! ```
+//!
+//! The workflow runs one job per source, selected by the `canary_<source>` name prefix.
 //!
 //! A failure whose message starts with `INCONCLUSIVE` is YouTube's bot check rejecting the
 //! caller's IP (common for datacenter ranges) rather than a protocol change; the workflow
@@ -16,10 +18,12 @@ use super::youtube::{
     build_yt_client_with_config, extract_playlist_videos, fetch_yt_player_response_with_config,
     parse_playlist_header, parse_yt_initial_data, yt_session, YT_CLIENTS,
 };
-use super::{build_client, YT_CONSENT_COOKIE};
+use super::{build_client, fetch_metadata, YT_CONSENT_COOKIE};
+use crate::error::{CrateError, Result};
 use crate::proxy::download_stream_to_disk;
 use crate::services::discovery::streams::{
-    cdn_check_offset, extract_single_youtube_stream, select_audio_stream,
+    cdn_check_offset, extract_bandcamp_streams, extract_single_youtube_stream,
+    extract_soundcloud_streams, select_audio_stream, StreamInfo,
 };
 
 /// Stable, non-age-gated, non-kids uploads; the last two are what Discogs release 249504 links.
@@ -28,6 +32,92 @@ const CANARY_VIDEO_IDS: &[&str] = &["dQw4w9WgXcQ", "7FwDP17XPlk", "hTWKbfoikeg"]
 const CANARY_PLAYLIST_ID: &str = "PLlaN88a7y2_oBUxLd3j23dkAFNtM-P24e";
 /// Rick Astley - Never Gonna Give You Up, which carries a long `videos[]` list.
 const CANARY_DISCOGS_RELEASE: &str = "https://www.discogs.com/release/249504";
+
+/// More than one release per source, so a single takedown doesn't read as a protocol change.
+const CANARY_BANDCAMP_RELEASES: &[&str] = &[
+    "https://c418.bandcamp.com/album/minecraft-volume-alpha",
+    "https://burial.bandcamp.com/album/untrue",
+];
+const CANARY_SOUNDCLOUD_RELEASES: &[&str] = &[
+    "https://soundcloud.com/forss/flickermood",
+    "https://soundcloud.com/forss/sets/soulhack",
+];
+
+/// Import a release the way the app does, so metadata breakage fails the canary too.
+async fn check_metadata(url: &str) -> Result<()> {
+    let fetched = fetch_metadata(url).await?;
+    if fetched.artist.is_none() || fetched.title.is_none() || fetched.tracks.is_empty() {
+        return Err(CrateError::Discovery(format!(
+            "metadata incomplete: artist={:?} title={:?} tracks={}",
+            fetched.artist,
+            fetched.title,
+            fetched.tracks.len()
+        )));
+    }
+    Ok(())
+}
+
+/// Download a release's first stream in full with the proxy's own downloader.
+async fn check_first_stream(source: &str, streams: &[StreamInfo]) -> Result<()> {
+    let stream = streams
+        .first()
+        .ok_or_else(|| CrateError::Discovery("no streams".into()))?;
+    let client = build_client()?;
+    let dest = std::env::temp_dir().join(format!("crate-canary-{source}-{}", std::process::id()));
+    let ua = stream.proxy_ua.as_deref().unwrap_or_default();
+    let result = download_stream_to_disk(&client, &stream.stream_url, ua, &dest).await;
+    let _ = std::fs::remove_file(&dest);
+
+    let (content_type, size) = result?;
+    if !content_type.starts_with("audio/") || size < 100_000 {
+        return Err(CrateError::Discovery(format!(
+            "downloaded {size} bytes of {content_type:?}"
+        )));
+    }
+    Ok(())
+}
+
+fn assert_some_release_works(source: &str, results: &[(&str, Result<()>)]) {
+    for (url, result) in results {
+        println!("{url}: {result:?}");
+    }
+    assert!(
+        results.iter().any(|(_, result)| result.is_ok()),
+        "{source} previews broke (protocol change?): {results:#?}"
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn canary_bandcamp_import_and_stream() {
+    let mut results = Vec::new();
+    for url in CANARY_BANDCAMP_RELEASES {
+        let result = async {
+            check_metadata(url).await?;
+            let streams = extract_bandcamp_streams(url).await?;
+            check_first_stream("bandcamp", &streams).await
+        }
+        .await;
+        results.push((*url, result));
+    }
+    assert_some_release_works("Bandcamp", &results);
+}
+
+#[tokio::test]
+#[ignore]
+async fn canary_soundcloud_import_and_stream() {
+    let mut results = Vec::new();
+    for url in CANARY_SOUNDCLOUD_RELEASES {
+        let result = async {
+            check_metadata(url).await?;
+            let (streams, _) = extract_soundcloud_streams(url, None).await?;
+            check_first_stream("soundcloud", &streams).await
+        }
+        .await;
+        results.push((*url, result));
+    }
+    assert_some_release_works("SoundCloud", &results);
+}
 
 fn is_bot_check(err: &str) -> bool {
     err.contains("LOGIN_REQUIRED") || err.contains("not a bot")

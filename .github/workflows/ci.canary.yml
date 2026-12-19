@@ -1,15 +1,14 @@
 name: Source Canary
 
-# Discovery previews for YouTube and Discogs releases depend on YouTube's undocumented
-# innertube API, which changes without notice. This workflow is the early-warning system:
-# a daily live probe of the exact extraction path the app uses, plus a watch on yt-dlp
-# releases (the reference implementation the app's client table mirrors). Either job opens
-# or updates a `source-canary` issue instead of failing silently in users' hands.
+# Discovery depends on sources that change without notice: Bandcamp and SoundCloud pages, the
+# Discogs API, and YouTube's undocumented innertube API. This workflow is the early-warning
+# system. Every day, one job per source runs the app's own code against the live site and goes
+# red when that source is broken. A quick Node probe and a watch on yt-dlp releases (the
+# reference the app's YouTube client table mirrors) open or update a `source-canary` issue.
 
 on:
   schedule:
-    - cron: '17 13 * * *' # daily: Node probe + YouTube Rust canaries
-    - cron: '17 14 * * 1' # weekly: every Rust canary
+    - cron: '17 13 * * *'
   workflow_dispatch:
 
 permissions:
@@ -76,11 +75,15 @@ jobs:
             gh issue create --title "$title" --label source-canary --body-file "$body_file"
           fi
 
-  # The Rust canaries exercise the exact code the app ships, including a full track download
-  # through every YouTube client. A red run here means previews are broken. Discogs only runs
-  # weekly: its API rejects unauthenticated requests, so it would fail daily and bury YouTube.
-  rust-canary:
-    name: Rust canaries (app extraction path)
+  # Each job imports a release and downloads audio with the exact code the app ships (Discogs:
+  # import only, since its audio comes from YouTube). One job per source, so that one broken
+  # source can't hide another.
+  source-canary:
+    name: ${{ matrix.source }}
+    strategy:
+      fail-fast: false
+      matrix:
+        source: [Bandcamp, SoundCloud, YouTube, Discogs]
     runs-on: macos-latest
     defaults:
       run:
@@ -106,10 +109,13 @@ jobs:
         id: canary
         continue-on-error: true
         env:
-          CANARY_FILTER: ${{ github.event.schedule == '17 14 * * 1' && 'canary_' || 'canary_youtube' }}
+          SOURCE: ${{ matrix.source }}
         run: |
           set -o pipefail
-          cargo test --features desktop -- --ignored --test-threads=1 "$CANARY_FILTER" 2>&1 | tee canary.log
+          filter="canary_$(echo "$SOURCE" | tr '[:upper:]' '[:lower:]')"
+          cargo test --lib --features desktop -- --ignored --test-threads=1 "$filter" 2>&1 | tee canary.log
+          # A filter that matches nothing passes, so a renamed test would look healthy forever.
+          ! grep -q "running 0 tests" canary.log
 
       - name: Classify outcome
         run: |
@@ -118,7 +124,7 @@ jobs:
           elif grep -q "INCONCLUSIVE" canary.log && ! grep -q "protocol change\|broken client\|renderer changed\|header shape changed\|Discogs" canary.log; then
             echo "::warning::YouTube bot check rejected the runner's IP; Rust canary inconclusive."
           else
-            echo "::error::Rust canaries failed — see canary.log in the job output (the daily Node probe files the issue)."
+            echo "::error::Rust canaries failed: ${{ matrix.source }} import or previews are broken. See the canary step for details."
             exit 1
           fi
 
