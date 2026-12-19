@@ -8,8 +8,8 @@ name: Source Canary
 
 on:
   schedule:
-    - cron: '17 13 * * *' # daily Node probe
-    - cron: '17 14 * * 1' # weekly Rust canaries
+    - cron: '17 13 * * *' # daily: Node probe + YouTube Rust canaries
+    - cron: '17 14 * * 1' # weekly: every Rust canary
   workflow_dispatch:
 
 permissions:
@@ -51,7 +51,7 @@ jobs:
           fi
 
       - name: Open or update issue
-        if: steps.classify.outputs.verdict == 'broken'
+        if: steps.classify.outputs.verdict == 'broken' && github.event_name == 'schedule'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -76,10 +76,11 @@ jobs:
             gh issue create --title "$title" --label source-canary --body-file "$body_file"
           fi
 
-  # Weekly (and on demand): the Rust canaries, which exercise the exact code the app ships.
+  # The Rust canaries exercise the exact code the app ships, including a full track download
+  # through every YouTube client. A red run here means previews are broken. Discogs only runs
+  # weekly: its API rejects unauthenticated requests, so it would fail daily and bury YouTube.
   rust-canary:
     name: Rust canaries (app extraction path)
-    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '17 14 * * 1'
     runs-on: macos-latest
     defaults:
       run:
@@ -104,15 +105,17 @@ jobs:
       - name: Run canaries
         id: canary
         continue-on-error: true
+        env:
+          CANARY_FILTER: ${{ github.event.schedule == '17 14 * * 1' && 'canary_' || 'canary_youtube' }}
         run: |
           set -o pipefail
-          cargo test --features desktop -- --ignored --test-threads=1 canary_ 2>&1 | tee canary.log
+          cargo test --features desktop -- --ignored --test-threads=1 "$CANARY_FILTER" 2>&1 | tee canary.log
 
       - name: Classify outcome
         run: |
           if [ "${{ steps.canary.outcome }}" = "success" ]; then
             echo "Rust canaries passed"
-          elif grep -q "INCONCLUSIVE" canary.log && ! grep -q "protocol change\|renderer changed\|header shape changed\|Discogs" canary.log; then
+          elif grep -q "INCONCLUSIVE" canary.log && ! grep -q "protocol change\|broken client\|renderer changed\|header shape changed\|Discogs" canary.log; then
             echo "::warning::YouTube bot check rejected the runner's IP; Rust canary inconclusive."
           else
             echo "::error::Rust canaries failed — see canary.log in the job output (the daily Node probe files the issue)."
