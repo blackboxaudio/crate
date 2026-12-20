@@ -482,9 +482,9 @@ function createPlayerStore() {
 	}
 
 	// Map a pick + its resolved stream to an engine entry. A backend-supplied MIME (iOS-cached file://
-	// URLs) wins; otherwise MIME is per-release (a window can span releases / sources): YouTube/Discogs
-	// need an explicit audio/mp4 (their proxy URL is extensionless and AVFoundation can't infer it);
-	// Bandcamp/SoundCloud pass null.
+	// URLs, SoundCloud tracks served as MP4) wins; otherwise MIME is per-release (a window can span
+	// releases / sources): YouTube/Discogs need an explicit audio/mp4 (their proxy URL is extensionless
+	// and AVFoundation can't infer it); the rest pass null.
 	function toNativeTrack(
 		p: { release: DiscoveryRelease; trackIndex: number },
 		stream: discoveryApi.PreviewStream

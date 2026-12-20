@@ -31,9 +31,9 @@ pub struct NativeTrackEntry {
     pub artwork_url: Option<String>,
     /// Optional explicit MIME type for the stream. When set, the engine builds the `AVPlayerItem`
     /// via an `AVURLAsset` with `AVURLAssetOverrideMIMETypeKey` so AVFoundation doesn't have to infer
-    /// the container from the extensionless proxy URL — needed for YouTube/Discogs (`audio/mp4`),
-    /// where inference otherwise fails silently. `None` keeps the plain URL initializer (Bandcamp/
-    /// SoundCloud are unambiguous `audio/mpeg`).
+    /// the container from the extensionless proxy URL — needed for YouTube/Discogs and most
+    /// SoundCloud tracks (`audio/mp4`), where inference otherwise fails silently. `None` keeps the
+    /// plain URL initializer (Bandcamp is unambiguous `audio/mpeg`).
     #[serde(default)]
     pub mime_type: Option<String>,
     /// Identity + liked state for the lock-screen Like (feedback) command: the engine toggles the

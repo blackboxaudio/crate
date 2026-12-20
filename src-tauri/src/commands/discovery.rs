@@ -9,6 +9,7 @@ use crate::models::{
     DiscoveryReleaseCreate, DiscoveryReleaseUpdate, DiscoveryTrack, DiscoveryTrackCreate,
     PreviewStream, ScannedPage, ScannedRelease,
 };
+use crate::services::discovery::hls;
 use crate::services::discovery::metadata::{self, FetchedMetadata};
 use crate::services::discovery::n_transform::{self, NsigSolverState};
 use crate::services::discovery::streams::{self, StreamInfo};
@@ -29,7 +30,7 @@ use crate::{
 // Stream resolution is fully lazy: URLs are fetched when the user plays a track (plus
 // the playback queue's small bounded look-ahead, which calls `fetch_preview_stream`
 // with `background: true`). There is deliberately no import/enrich-time prefetch —
-// resolved stream URLs expire within hours (SoundCloud ~1h, YouTube ~5h, Bandcamp
+// resolved stream URLs expire within hours (SoundCloud within minutes, YouTube ~5h, Bandcamp
 // ~6h), so warming thousands of releases was wasted network and DB contention.
 
 #[tauri::command]
@@ -243,17 +244,21 @@ pub async fn fetch_preview_stream(
 
 /// Always route through the localhost proxy for unified disk caching.
 /// The proxy uses `proxy_ua` from the stream cache when set (YouTube/Discogs),
-/// or a default user-agent when not (Bandcamp/SoundCloud). The proxy response
-/// carries its own Content-Type header, so no out-of-band MIME is needed here.
+/// or a default user-agent when not (Bandcamp/SoundCloud).
+///
+/// The proxy response carries its own Content-Type, but AVPlayer also needs to be told about MP4
+/// behind an extensionless URL. SoundCloud serves HLS (stored as MP4) or plain MP3 depending on the
+/// track, so only the resolved stream can tell; the frontend knows the other sources' type.
 fn resolve_stream_url(
-    _cached: &CachedStream,
+    cached: &CachedStream,
     release_id: &str,
     track_position: i32,
     proxy_port: u16,
 ) -> PreviewStream {
     PreviewStream {
         url: format!("http://127.0.0.1:{proxy_port}/{release_id}/{track_position}"),
-        mime_type: None,
+        mime_type: hls::is_playlist_url(&cached.stream_url)
+            .then(|| hls::CONTENT_TYPE.to_string()),
     }
 }
 

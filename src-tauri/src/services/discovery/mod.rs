@@ -2,9 +2,11 @@ mod artwork_cache;
 mod audio_cache;
 mod dedupe;
 pub mod fmp4;
+pub(crate) mod hls;
 mod release_crud;
 mod release_ops;
 mod renormalize;
+mod soundcloud_media;
 mod stream_cache;
 mod track_tags;
 
