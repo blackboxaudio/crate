@@ -371,8 +371,9 @@
 	// duration means the source never exposed the track as playable (unreleased pre-order tracks,
 	// unenriched rows), `preview_unavailable` is the extraction-confirmed flag, and Discogs tracks
 	// play via their matched YouTube video only. Unplayable rows render greyed-out and inert.
-	// The tracks the view's filters leave out of playback (with "Apply to playback" on): next / shuffle
-	// skip them, so they're dimmed — not hidden or disabled, since a tap still plays exactly that track.
+	// The tracks the view's filters (never its search) leave out of playback (with "Apply to playback" on):
+	// next / shuffle skip them, so they're dimmed — not hidden or disabled, since a tap still plays exactly
+	// that track.
 	const scopeMatcher = $derived.by(() => {
 		const scope = $activePlaybackContext.scope
 		return scope ? releaseTrackMatcher(release, scope.criteria, scope.ctx) : null

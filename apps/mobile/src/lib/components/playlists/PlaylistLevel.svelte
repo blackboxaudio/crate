@@ -125,17 +125,10 @@
 		return i === -1 ? trail : trail.slice(0, i + 1)
 	}
 
-	// The search input is pinned above the list, so drop focus explicitly before a push — otherwise the
-	// iOS keyboard stays up and hovers over the incoming level.
-	function blurSearch() {
-		;(document.activeElement as HTMLElement | null)?.blur()
-	}
-
 	// `via` = the intermediate folders between this level and the target (a search hit beneath a nested
 	// folder), pushed along with it so the trail stays a true ancestor chain and back walks every level.
 	function pushFolder(target: Playlist, via: Playlist[] = []) {
 		void lightTap()
-		blurSearch()
 		mobileUIStore.setPlaylistFolderTrail([...trailToHere(), ...via.map((f) => f.id), target.id])
 	}
 
@@ -143,7 +136,6 @@
 	// next to it rather than back at the level they searched from.
 	function openPlaylist(target: Playlist, via: Playlist[] = []) {
 		void lightTap()
-		blurSearch()
 		if (via.length > 0) mobileUIStore.setPlaylistFolderTrail([...trailToHere(), ...via.map((f) => f.id)])
 		mobileUIStore.openPlaylist(target.id)
 	}

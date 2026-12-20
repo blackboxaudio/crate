@@ -797,9 +797,9 @@ export function startLibrarySession(track: Track, contextTracks: Track[], opts?:
 /**
  * Swap the CONTEXT list (and track scope) of the active session in place, keeping the current track,
  * play history, user queue, committed lookahead (filtered to survivors), and the shuffle bag — only
- * picks that left the list or the scope are re-derived. Used when the view the session was started from changes its on-screen set
- * (e.g. the discovery feed's filter is applied/reset while a feed-originated preview plays), so
- * next/shuffle keep spanning exactly what's on screen. No-op shape when nothing is playing (`cur`
+ * picks that left the list or the scope are re-derived. Used when the view the session was started from
+ * changes its filtered set (e.g. the discovery feed's filter is applied/reset while a feed-originated
+ * preview plays), so next/shuffle keep following that view. No-op shape when nothing is playing (`cur`
  * null): it just stores the list for the next session start. A repeat-release loop on a foreign
  * release is unaffected by design — it follows `cur`'s release by reference, not the context list.
  *

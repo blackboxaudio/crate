@@ -69,7 +69,7 @@
 	const displayed = $derived(viewSort ? sortDiscoveryReleases(filtered, viewSort) : filtered)
 	const sortOptions = $derived(releaseSortOptions(viewFilter.facets))
 
-	// Publish the playback context so playback started from this view queues exactly what's on screen.
+	// Publish the playback context so playback started from this view follows its filters and sort.
 	$effect(() => {
 		mobileUIStore.setOverlayPlaybackContext(
 			previewPlaybackContext(

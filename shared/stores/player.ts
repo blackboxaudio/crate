@@ -860,8 +860,8 @@ function createPlayerStore() {
 			const gen = ++previewLoadGen
 
 			// Capture the playback queue (the whole list from the view, scoped to the tracks its filters
-			// show) on a user-initiated preview, so next/previous/auto-advance + shuffle span exactly what's
-			// on screen. Internal re-drives (next/previous, the iOS mode re-feed) omit `queue` to preserve
+			// show) on a user-initiated preview, so next/previous/auto-advance + shuffle follow that view's
+			// filters. Internal re-drives (next/previous, the iOS mode re-feed) omit `queue` to preserve
 			// the captured list + session.
 			if (queue) {
 				playbackQueue.startPreviewSession(release, trackIndex, queue.releases, { scope: queue.scope })

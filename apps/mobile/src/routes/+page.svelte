@@ -87,9 +87,9 @@
 	})
 
 	// Keep a discovery-feed-originated playback queue in sync with the feed's live filter (or, while Purchased
-	// is `include`, the Purchased view that replaces the feed): when the on-screen list or its track scope
-	// changes — a filter / search / sort applied or reset, a like, releases synced in — re-scope the active
-	// queue to it so next / shuffle keep spanning exactly what's on screen. Gated on the
+	// is `include`, the Purchased view that replaces the feed): when the filtered list or its track scope
+	// changes — a filter / sort applied or reset, a like, releases synced in — re-scope the active queue to
+	// it so next / shuffle keep following the feed. A search never changes it. Gated on the
 	// recorded origin: a tag / follow / playlist queue is a fixed snapshot of the list it began with, so those
 	// are left untouched. The origin is tracked too, so a session handed to the feed later (the relaunch
 	// restore, see +layout) re-scopes even when the feed itself doesn't change.
