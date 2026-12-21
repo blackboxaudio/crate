@@ -10,6 +10,14 @@
 		ariaLabel?: string
 	}
 	let { value, placeholder = '', oninput, ariaLabel }: Props = $props()
+
+	// Results filter live, so Enter has nothing to submit — it just puts the keyboard away. During IME
+	// composition Enter confirms the candidate instead, and must keep the field focused (WebKit reports
+	// that keydown after composition ended, recognizable only by keyCode 229).
+	function onkeydown(e: KeyboardEvent & { currentTarget: HTMLInputElement }) {
+		if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return
+		e.currentTarget.blur()
+	}
 </script>
 
 <div class="relative min-w-0 flex-1">
@@ -27,6 +35,8 @@
 		type="text"
 		{value}
 		oninput={(e) => oninput?.(e.currentTarget.value)}
+		{onkeydown}
+		enterkeyhint="search"
 		{placeholder}
 		aria-label={ariaLabel ?? placeholder}
 		autocapitalize="off"

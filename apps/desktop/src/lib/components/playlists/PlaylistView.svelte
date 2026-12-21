@@ -43,8 +43,8 @@
 		categorySortOrders?: Map<string, number>
 		breadcrumbItems: BreadcrumbItem[]
 		isDiscovery?: boolean
-		/** Discovery playlists: the filtered + sorted rows (`displayedReleases`), never re-derived here — they
-		 *  are exactly what the playback queue spans, so the on-screen order and Up Next can't drift apart. */
+		/** Discovery playlists: the filtered + sorted rows (`displayedReleases`), never re-derived here —
+		 *  the playback queue shares their order and filters (a search only narrows the rows). */
 		releases?: DiscoveryRelease[]
 		editorVisible?: boolean
 		hasSelection?: boolean

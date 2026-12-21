@@ -78,8 +78,8 @@
 		viewSort = field === 'playlist_order' ? null : { field: field as DiscoverySortField, direction }
 	}
 
-	// Publish the playback context so playback started from this view queues exactly what's on
-	// screen (sorted/filtered, narrowed to the matching tracks); cleared when the view unmounts or
+	// Publish the playback context so playback started from this view follows its filters and sort
+	// (narrowed to the matching tracks, ignoring the search); cleared when the view unmounts or
 	// before each re-publish.
 	$effect(() => {
 		mobileUIStore.setOverlayPlaybackContext(

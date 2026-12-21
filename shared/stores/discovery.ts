@@ -854,8 +854,9 @@ export function setPlaybackFollowsFilters(enabled: boolean) {
 	playbackFollowsFiltersStore.set(enabled)
 }
 
-/** The track scope the discovery view's filters impose (null = no track-level filter is active). Drives
- *  the desktop expanded rows' visible tracks — display filtering, independent of the playback switch. */
+/** The track scope the discovery view's filters — not its search — impose (null = no track-level filter is
+ *  active). Drives the desktop expanded rows' visible tracks — display filtering, independent of the
+ *  playback switch. */
 export const discoveryTrackScope = derived(
 	[discoveryStore, discoveryTagFilter, discoveryFacetContext],
 	([$discovery, $tagFilter, $ctx]) => trackScopeOf(feedCriteria($discovery, $tagFilter), $ctx)

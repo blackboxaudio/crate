@@ -5,6 +5,7 @@ import { collectionItems } from '$shared/stores/collection'
 import { followStore, followedSources } from '$shared/stores/follow'
 import { releasesFromSource } from '$shared/utils'
 import { releaseHasTag } from '$shared/utils/tagComputation'
+import { isInputFocused } from '$shared/utils/dom'
 import {
 	filterDiscoveryReleases,
 	previewPlaybackContext,
@@ -178,7 +179,7 @@ interface MobileUIState {
 	/**
 	 * The playback context of the OPEN detail overlay (playlist/tag/follow) — its displayed (sorted/
 	 * filtered) list and the track scope its filters impose — published by the overlay while mounted so
-	 * `activePlaybackContext` scopes playback to exactly what's on screen, not the raw unsorted set. Null
+	 * `activePlaybackContext` scopes playback to that view (ignoring its search), not the raw unsorted set. Null
 	 * when no overlay is open (or it hasn't published yet). Ephemeral by design.
 	 */
 	overlayPlaybackContext: PreviewPlaybackContext | null
@@ -795,6 +796,26 @@ mobileUIStore.subscribe((s) => {
 	if (get(followStore).search) followStore.setSearch('')
 })
 
+// iOS keeps the keyboard up while a field has focus, and tapping a row doesn't take focus away — so a
+// search box left focused behind a pushed screen leaves the keyboard covering that screen. Unlike the
+// search reset above, this does count the release detail, settings and the full player. Only opening
+// (a deeper stack) or switching tabs blurs: a screen finishing its close — the release detail clears
+// after its slide-out — must not steal focus the user has already put back on the search box.
+const screenDepth = (s: MobileUIState) =>
+	[s.detailPlaylistId, s.detailTagId, s.detailFollowSourceId, s.detailReleaseId].filter(Boolean).length +
+	s.playlistFolderTrail.length +
+	Number(s.settingsOpen) +
+	Number(s.playerExpanded)
+let prevScreenDepth = screenDepth(initialState)
+let prevScreenTab = initialState.activeTab
+mobileUIStore.subscribe((s) => {
+	const depth = screenDepth(s)
+	const opened = depth > prevScreenDepth || s.activeTab !== prevScreenTab
+	prevScreenDepth = depth
+	prevScreenTab = s.activeTab
+	if (opened && isInputFocused()) (document.activeElement as HTMLElement).blur()
+})
+
 export const activeTab = derived(mobileUIStore, ($s) => $s.activeTab)
 export const detailReleaseId = derived(mobileUIStore, ($s) => $s.detailReleaseId)
 export const detailCovering = derived(mobileUIStore, ($s) => $s.detailCovering)
@@ -818,12 +839,12 @@ export const mobileFeedCriteria = derived(
 
 /**
  * The discovery feed's displayed list: the shared `sortedReleases` (search + the liked/new/purchased/
- * downloaded facets + sort) narrowed by the mobile-only tag filter. Single source of truth for both the
- * rendered feed and the playback queue captured when a preview starts — so "play / shuffle the whole
- * list" spans exactly what's on screen. The tags are judged in ONE pass with every other filter (a track
- * must satisfy all of them at once); re-filtering the already-sorted list keeps its order without a
- * second sort, since every release passing the full criteria passes the tagless ones. (While the Purchased
- * facet is `include` the feed component swaps to the collection view, whose list is `mobilePurchasedRows`.)
+ * downloaded facets + sort) narrowed by the mobile-only tag filter. The rendered feed, and — unless a
+ * search is hiding part of it (see `previewPlaybackContext`) — the playback queue captured when a preview
+ * starts. The tags are judged in ONE pass with every other filter (a track must satisfy all of them at
+ * once); re-filtering the already-sorted list keeps its order without a second sort, since every release
+ * passing the full criteria passes the tagless ones. (While the Purchased facet is `include` the feed
+ * component swaps to the collection view, whose list is `mobilePurchasedRows`.)
  */
 export const mobileDisplayedReleases = derived(
 	[sortedReleases, mobileFeedCriteria, discoveryFacetContext],
@@ -845,7 +866,7 @@ const purchasedSourceRows = derived([collectionItems, discoveryStore], ([$items,
 
 /**
  * The Purchased view's displayed rows (see `filterPurchasedRows`). Like `mobileDisplayedReleases` for the
- * feed, the one list both the rendered view and its playback context read, so they can't drift.
+ * feed, both the rendered view and its playback context read it, so they can't drift.
  */
 export const mobilePurchasedRows = derived(
 	[purchasedSourceRows, mobilePurchasedCriteria, discoveryFacetContext],
@@ -887,8 +908,8 @@ export const mobileFeedPlaybackContext = derived(
 export const activePlaybackContext = derived(
 	[mobileUIStore, discoveryStore, discoveryPlaylistReleases, followedSources, mobileFeedPlaybackContext],
 	([$ui, $disc, $playlistReleases, $follows, $feed]): PreviewPlaybackContext & { origin: PlaybackContextOrigin } => {
-		// An open overlay that has published its playback context wins — playback should span exactly
-		// what the user sees, not the raw unsorted set.
+		// An open overlay that has published its playback context wins — playback should follow that
+		// view's filters and sort, not the raw unsorted set.
 		if ($ui.detailFollowSourceId) {
 			const source = $follows.find((s) => s.id === $ui.detailFollowSourceId)
 			if (source)

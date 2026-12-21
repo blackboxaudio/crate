@@ -11,7 +11,11 @@ import { sortDiscoveryReleases } from './sorting'
 // The one implementation of the discovery filters (the Liked / New / Purchased / Downloaded facets,
 // tags, search). Every release list on both platforms — the feed, discovery playlists, mobile detail
 // views, the Purchased view — narrows through `filterDiscoveryReleases`, and the playback queue scopes
-// its continuation through the same `trackMatches`, so what is on screen and what plays can't diverge.
+// its continuation through the same `trackMatches`, so a filter means the same on screen and in playback.
+//
+// Search is the exception: it only decides which releases a list SHOWS. People search for one track to
+// find its release, then play another track on it, so a query must never skip, dim, or hide a release's
+// tracks, nor re-scope a queue that is already playing. `trackScopeOf` and `previewPlaybackContext` drop it.
 //
 // Every filter is judged per TRACK except New (a property of the release itself): a release is listed
 // when it is New-compatible AND at least one of its tracks passes every track-level filter at once.
@@ -190,9 +194,15 @@ export function filterDiscoveryReleases(
 	return releases.filter((r) => releaseMatches(r, c, ctx, judgeTracks))
 }
 
-/** The track scope a list's criteria impose (null when no track-level filter is active). */
+function withoutSearch(c: DiscoveryCriteria): DiscoveryCriteria {
+	return { ...c, search: '' }
+}
+
+/** The track scope a list's criteria impose (null when no track-level filter is active). Search never
+ *  contributes to it — it finds releases, it doesn't narrow their tracks. */
 export function trackScopeOf(c: DiscoveryCriteria, ctx: FacetContext): TrackScope | null {
-	return hasTrackCriteria(c) ? { criteria: c, ctx } : null
+	const criteria = withoutSearch(c)
+	return hasTrackCriteria(criteria) ? { criteria, ctx } : null
 }
 
 /** What a preview started from a list plays through: its releases, and the tracks it may continue into
@@ -203,10 +213,10 @@ export interface PreviewPlaybackContext {
 }
 
 /**
- * The playback context of a filtered list. With "Apply filters to playback" on, it is exactly what's
- * on screen — the filtered releases, narrowed to their matching tracks. Off, filters stop shaping
- * playback: the view's unfiltered source in the same order (a null `sort` keeps the source's natural
- * order, e.g. a playlist's).
+ * The playback context of a filtered list. With "Apply filters to playback" on, it is the filtered
+ * releases, narrowed to their matching tracks — as if the search box were empty, so it spans the same
+ * list whether or not a query is hiding part of it. Off, filters stop shaping playback too: the view's
+ * unfiltered source in the same order (a null `sort` keeps the source's natural order, e.g. a playlist's).
  */
 export function previewPlaybackContext(
 	displayed: DiscoveryRelease[],
@@ -216,6 +226,11 @@ export function previewPlaybackContext(
 	sort: DiscoverySortConfig | null,
 	followsFilters: boolean
 ): PreviewPlaybackContext {
-	if (followsFilters) return { releases: displayed, scope: trackScopeOf(c, ctx) }
-	return { releases: sort ? sortDiscoveryReleases([...source], sort) : [...source], scope: null }
+	const sorted = (releases: DiscoveryRelease[]) => (sort ? sortDiscoveryReleases(releases, sort) : releases)
+	if (!followsFilters) return { releases: sorted([...source]), scope: null }
+	const searching = normalizeSearch(c.search) !== ''
+	return {
+		releases: searching ? sorted(filterDiscoveryReleases(source, withoutSearch(c), ctx)) : displayed,
+		scope: trackScopeOf(c, ctx),
+	}
 }
