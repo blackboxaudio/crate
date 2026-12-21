@@ -106,6 +106,16 @@ Pushing a `v*` tag triggers the `cd.release.yml` workflow:
 
 The updater artifacts land at `gs://crate-releases/{channel}/{version}/` and the `latest.json` is written to `gs://crate-releases/{channel}/latest.json`.
 
+## Who Can Release
+
+Pushing a `v*` tag ships to every user through the auto-updater, so a repository ruleset limits creating, moving, and deleting those tags to repository admins. Write access alone is not enough.
+
+The ruleset lives in GitHub's settings (**Settings → Rules → Rulesets → Release tags**). `.github/rulesets/release-tags.json` is a copy for review and recovery: editing it does not change the live rule. To recreate the rule from it:
+
+```bash
+gh api -X POST repos/blackboxaudio/crate/rulesets --input .github/rulesets/release-tags.json
+```
+
 ## Changelog Management
 
 The changelog (`CHANGELOG.md`) follows [Keep a Changelog](https://keepachangelog.com/) format with two commands:
