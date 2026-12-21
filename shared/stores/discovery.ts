@@ -15,7 +15,6 @@ import type {
 } from '../types'
 import * as discoveryApi from '../api/discovery'
 import * as followApi from '../api/follow'
-import { translate } from '../i18n'
 import { isDiscogsAccessError } from '../utils/discoveryErrors'
 import { sortDiscoveryReleases } from '../utils/sorting'
 import {
