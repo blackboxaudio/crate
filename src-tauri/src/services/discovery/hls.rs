@@ -25,6 +25,13 @@ const PARALLEL_SEGMENTS: usize = 6;
 
 const SEGMENT_ATTEMPTS: u32 = 2;
 
+/// Largest segment held in memory. SoundCloud's are about 200 KB.
+const MAX_SEGMENT_SIZE: usize = 4 * 1024 * 1024;
+
+/// Largest playlist accepted. Signed URLs make SoundCloud's about 1 KB per segment, so this still
+/// covers a mix of many hours.
+const MAX_PLAYLIST_SIZE: usize = 8 * 1024 * 1024;
+
 #[derive(Debug, PartialEq)]
 struct MediaPlaylist {
     init: Url,
@@ -62,11 +69,8 @@ pub(crate) async fn download(
         )));
     }
     let base = response.url().clone();
-    let text = response
-        .text()
-        .await
-        .map_err(|e| CrateError::Discovery(format!("HLS playlist body failed: {e:#}")))?;
-    let playlist = parse_media_playlist(&text, &base)?;
+    let body = read_capped(response, MAX_PLAYLIST_SIZE).await?;
+    let playlist = parse_media_playlist(&String::from_utf8_lossy(&body), &base)?;
     let segment_count = playlist.segments.len();
     log::info!("HLS download started: {segment_count} segments");
 
@@ -95,7 +99,7 @@ pub(crate) async fn download(
     })
 }
 
-async fn fetch_segment(client: reqwest::Client, url: Url) -> Result<bytes::Bytes> {
+async fn fetch_segment(client: reqwest::Client, url: Url) -> Result<Vec<u8>> {
     let mut last_error = CrateError::Discovery("HLS segment was not requested".into());
     for attempt in 0..SEGMENT_ATTEMPTS {
         if attempt > 0 {
@@ -109,7 +113,7 @@ async fn fetch_segment(client: reqwest::Client, url: Url) -> Result<bytes::Bytes
     Err(last_error)
 }
 
-async fn try_fetch_segment(client: &reqwest::Client, url: Url) -> Result<bytes::Bytes> {
+async fn try_fetch_segment(client: &reqwest::Client, url: Url) -> Result<Vec<u8>> {
     let response = client
         .get(url)
         .send()
@@ -121,10 +125,25 @@ async fn try_fetch_segment(client: &reqwest::Client, url: Url) -> Result<bytes::
             "HLS segment returned {status}"
         )));
     }
-    response
-        .bytes()
+    read_capped(response, MAX_SEGMENT_SIZE).await
+}
+
+/// Read a response body, giving up as soon as it grows past `max_size`.
+async fn read_capped(mut response: reqwest::Response, max_size: usize) -> Result<Vec<u8>> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
         .await
-        .map_err(|e| CrateError::Discovery(format!("HLS segment body failed: {e:#}")))
+        .map_err(|e| CrateError::Discovery(format!("HLS response body failed: {e:#}")))?
+    {
+        if body.len() + chunk.len() > max_size {
+            return Err(CrateError::Discovery(format!(
+                "HLS response is larger than {max_size} bytes"
+            )));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 /// Parse a complete, unencrypted fragmented-MP4 media playlist; anything else is an error.
@@ -259,7 +278,8 @@ mod tests {
         let with = |line: &str| PLAYLIST.replacen("#EXTINF", &format!("{line}\n#EXTINF"), 1);
 
         assert!(
-            parse_error(&with("#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://x\"")).contains("encrypted")
+            parse_error(&with("#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://x\""))
+                .contains("encrypted")
         );
         assert!(parse(&with("#EXT-X-KEY:METHOD=NONE")).is_ok());
         assert!(parse_error(&with("#EXT-X-BYTERANGE:100@0")).contains("byte ranges"));
@@ -345,6 +365,18 @@ mod tests {
         assert!(error.to_string().contains("404"), "{error}");
         assert!(!dest.exists());
         assert!(!dest.with_extension("part").exists());
+    }
+
+    #[tokio::test]
+    async fn oversized_responses_are_rejected() {
+        let url = serve_hls(1, None).await;
+        let segment_url = url.replace("playlist.m3u8", "seg/0");
+
+        let response = reqwest::get(&segment_url).await.unwrap();
+        assert_eq!(read_capped(response, 10).await.unwrap(), vec![0; 10]);
+
+        let response = reqwest::get(&segment_url).await.unwrap();
+        assert!(read_capped(response, 9).await.is_err());
     }
 
     #[tokio::test]

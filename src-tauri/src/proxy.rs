@@ -174,8 +174,7 @@ async fn proxy_http_handler_inner(
                     let stream = current_stream(&state_clone.app_handle, &rid, tp).await?;
                     // Set for YouTube/Discogs, empty for Bandcamp/SoundCloud.
                     let proxy_ua = stream.proxy_ua.unwrap_or_default();
-                    download_stream_to_disk(client, &stream.stream_url, &proxy_ua, &file_path)
-                        .await
+                    download_stream_to_disk(client, &stream.stream_url, &proxy_ua, &file_path).await
                 }
                 .await;
                 let success = match result {

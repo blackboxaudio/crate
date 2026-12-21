@@ -257,8 +257,7 @@ fn resolve_stream_url(
 ) -> PreviewStream {
     PreviewStream {
         url: format!("http://127.0.0.1:{proxy_port}/{release_id}/{track_position}"),
-        mime_type: hls::is_playlist_url(&cached.stream_url)
-            .then(|| hls::CONTENT_TYPE.to_string()),
+        mime_type: hls::is_playlist_url(&cached.stream_url).then(|| hls::CONTENT_TYPE.to_string()),
     }
 }
 
