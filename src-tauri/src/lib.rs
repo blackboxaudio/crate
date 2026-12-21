@@ -67,18 +67,6 @@ impl AvatarCache {
     }
 }
 
-/// Cache for pre-fetched release metadata populated during background enrichment after a page scan.
-/// Keyed by release URL. Entries are consumed (removed) by `bulk_create_discovery_releases`.
-pub(crate) struct ScanEnrichmentCache(
-    pub Arc<tokio::sync::Mutex<HashMap<String, services::discovery::metadata::FetchedMetadata>>>,
-);
-
-impl ScanEnrichmentCache {
-    pub fn new() -> Self {
-        Self(Arc::new(tokio::sync::Mutex::new(HashMap::new())))
-    }
-}
-
 impl StreamFetchPermits {
     /// Two concurrent background extractions: enough to keep the queue window warm
     /// without hammering the source platforms or the DB while the user is playing.
@@ -671,7 +659,6 @@ pub fn run() {
             app.manage(ScanPageCancelFlag(Arc::new(
                 std::sync::atomic::AtomicBool::new(false),
             )));
-            app.manage(ScanEnrichmentCache::new());
             app.manage(EnrichmentSkipIds::new());
             app.manage(AvatarCache::new());
 

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Scanning a Discogs artist or label page no longer loads every release's tracks ahead of time; tracks and previews load for the releases you add, and requests wait and retry when Discogs' request limit is reached
+
 ### Fixed
 
 - Fixed adding, refreshing, and following Discogs releases, artists, and labels, which stopped working when Discogs began requiring every request to be authenticated; no Discogs account is needed

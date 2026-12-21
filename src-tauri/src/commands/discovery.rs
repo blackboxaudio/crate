@@ -23,7 +23,7 @@ use crate::services::{LibraryService, TagService};
 use crate::models::ImportResultWithDuplicates;
 use crate::{
     AvatarCache, BulkImportCancelFlag, EnrichmentSkipIds, ProxyRestartSignal, ProxyServerPort,
-    ScanEnrichmentCache, ScanPageCancelFlag, StreamFetchPermits,
+    ScanPageCancelFlag, StreamFetchPermits,
 };
 
 // Stream resolution is fully lazy: URLs are fetched when the user plays a track (plus
@@ -864,11 +864,7 @@ pub async fn scan_discovery_page(
     app: tauri::AppHandle,
     discovery: State<'_, DiscoveryService>,
     cancel_flag: State<'_, ScanPageCancelFlag>,
-    enrichment_cache: State<'_, ScanEnrichmentCache>,
 ) -> Result<ScannedPage> {
-    // Cancel any running enrichment from a previous scan
-    cancel_flag.0.store(true, Ordering::SeqCst);
-    enrichment_cache.0.lock().await.clear();
     cancel_flag.0.store(false, Ordering::SeqCst);
 
     log::info!("scan_discovery_page: starting scan for {url}");
@@ -887,43 +883,6 @@ pub async fn scan_discovery_page(
         result.releases.len()
     );
 
-    // Spawn background enrichment for Discogs releases (pre-fetch tracks while user browses)
-    if result.source_type == "discogs" {
-        let urls_to_enrich: Vec<String> = result
-            .releases
-            .iter()
-            .filter(|r| !r.already_exists)
-            .map(|r| r.url.clone())
-            .collect();
-
-        if !urls_to_enrich.is_empty() {
-            let cache = enrichment_cache.0.clone();
-            let cancel = cancel_flag.0.clone();
-            tokio::spawn(async move {
-                log::info!(
-                    "Starting background enrichment for {} Discogs releases",
-                    urls_to_enrich.len()
-                );
-                for url in &urls_to_enrich {
-                    if cancel.load(Ordering::SeqCst) {
-                        log::info!("Background enrichment cancelled");
-                        break;
-                    }
-                    // Always delay to respect Discogs rate limits after the scan
-                    tokio::time::sleep(metadata::jittered_delay(2500)).await;
-                    match metadata::fetch_metadata(url).await {
-                        Ok(fetched) => {
-                            log::info!("Enriched metadata for {url}");
-                            cache.lock().await.insert(url.clone(), fetched);
-                        }
-                        Err(e) => log::warn!("Enrichment failed for {url}: {e}"),
-                    }
-                }
-                log::info!("Background enrichment complete");
-            });
-        }
-    }
-
     Ok(result)
 }
 
@@ -939,16 +898,11 @@ pub async fn bulk_create_discovery_releases(
     app: tauri::AppHandle,
     discovery: State<'_, DiscoveryService>,
     cancel_flag: State<'_, BulkImportCancelFlag>,
-    scan_cancel_flag: State<'_, ScanPageCancelFlag>,
-    enrichment_cache: State<'_, ScanEnrichmentCache>,
     enrichment_skip_ids: State<'_, EnrichmentSkipIds>,
 ) -> Result<BulkImportResult> {
     // Reset cancel flag and enrichment skip set
     cancel_flag.0.store(false, Ordering::SeqCst);
     enrichment_skip_ids.0.lock().await.clear();
-
-    // Cancel background enrichment to avoid competing Discogs API calls
-    scan_cancel_flag.0.store(true, Ordering::SeqCst);
 
     // Build a lookup of scanned data by URL for the fast path
     let scanned_map: std::collections::HashMap<String, ScannedRelease> = scanned_releases
@@ -973,65 +927,21 @@ pub async fn bulk_create_discovery_releases(
 
         // Try fast path: use scanned data if available (no API call, no throttle)
         let (create, current_title) = if let Some(scanned) = scanned_map.get(url) {
-            // For Discogs, check if background enrichment pre-fetched full metadata
-            let enriched = if source_type.as_deref() == Some("discogs") {
-                enrichment_cache.0.lock().await.remove(url)
-            } else {
-                None
+            // Tracks follow from the background enrichment below, only for what was imported
+            let create = DiscoveryReleaseCreate {
+                url: url.clone(),
+                source_type: source_type.clone(),
+                artist: scanned.artist.clone().or(page_artist.clone()),
+                title: scanned.title.clone(),
+                label: page_label.clone(),
+                release_date: scanned.release_date.clone(),
+                artwork_url: scanned.artwork_url.clone(),
+                notes: None,
+                parent_url: None,
+                source_page_url: page_url.clone(),
+                tracks: None,
             };
-
-            if let Some(fetched) = enriched {
-                // Enriched path: has tracks from background fetch
-                let create = DiscoveryReleaseCreate {
-                    url: url.clone(),
-                    source_type: source_type.clone(),
-                    artist: fetched
-                        .artist
-                        .or(scanned.artist.clone())
-                        .or(page_artist.clone()),
-                    title: fetched.title.or(scanned.title.clone()),
-                    label: fetched.label.or(page_label.clone()),
-                    release_date: fetched.release_date.or(scanned.release_date.clone()),
-                    artwork_url: fetched.artwork_url.or(scanned.artwork_url.clone()),
-                    notes: None,
-                    parent_url: fetched.parent_url,
-                    source_page_url: page_url.clone(),
-                    tracks: if fetched.tracks.is_empty() {
-                        None
-                    } else {
-                        Some(
-                            fetched
-                                .tracks
-                                .iter()
-                                .map(|t| DiscoveryTrackCreate {
-                                    name: t.name.clone(),
-                                    position: t.position,
-                                    duration_ms: t.duration_ms,
-                                    video_id: t.video_id.clone(),
-                                    url: t.url.clone(),
-                                })
-                                .collect(),
-                        )
-                    },
-                };
-                (Ok(create), scanned.title.clone())
-            } else {
-                // Fast path: use scanned data only (no tracks)
-                let create = DiscoveryReleaseCreate {
-                    url: url.clone(),
-                    source_type: source_type.clone(),
-                    artist: scanned.artist.clone().or(page_artist.clone()),
-                    title: scanned.title.clone(),
-                    label: page_label.clone(),
-                    release_date: scanned.release_date.clone(),
-                    artwork_url: scanned.artwork_url.clone(),
-                    notes: None,
-                    parent_url: None,
-                    source_page_url: page_url.clone(),
-                    tracks: None,
-                };
-                (Ok(create), scanned.title.clone())
-            }
+            (Ok(create), scanned.title.clone())
         } else {
             // Slow path: throttle and fetch metadata individually
             if i > 0 {
