@@ -5,6 +5,7 @@ use lofty::config::{ParseOptions, ParsingMode};
 use lofty::file::{AudioFile, TaggedFile};
 use lofty::prelude::*;
 use lofty::probe::Probe;
+use lofty::tag::Tag;
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::probe::Hint;
 
@@ -388,13 +389,285 @@ impl LibraryService {
         Ok(())
     }
 
-    fn extract_bpm(&self, _tag: &dyn Accessor) -> Option<f64> {
-        // BPM is often stored as a text field
-        None // Will be populated by Rekordbox import or analysis
+    fn extract_bpm(&self, tag: &Tag) -> Option<f64> {
+        // BPM is stored as UTF-8 text (TBPM in ID3v2, tmpo in MP4, BPM in Vorbis).
+        // Reject non-positive and implausible values so a bad tag falls through to
+        // analysis instead of being treated as already analyzed forever.
+        tag.get_string(&ItemKey::IntegerBpm)
+            .and_then(|s| s.trim().parse::<f64>().ok())
+            .filter(|bpm| *bpm > 0.0 && (40.0..=300.0).contains(bpm))
     }
 
-    fn extract_key(&self, _tag: &dyn Accessor) -> Option<String> {
-        // Key is often stored in a custom tag
-        None // Will be populated by Rekordbox import or analysis
+    fn extract_key(&self, tag: &Tag) -> Option<String> {
+        // Initial key is stored as UTF-8 text (TKEY in ID3v2, INITIALKEY/KEY in Vorbis,
+        // com.apple.iTunes:initialkey in MP4). All map to ItemKey::InitialKey.
+        // Normalize to the standard notation stratum-dsp produces (Am, F#, C#m) so
+        // display and USB export stay consistent; unrecognized notations return None and
+        // let analysis fill the value.
+        tag.get_string(&ItemKey::InitialKey).and_then(normalize_key)
+    }
+}
+
+/// Parse a DJ-style numbered key: Camelot (1A-12B) or Open Key (1m-12d).
+fn parse_numbered_key(raw: &str) -> Option<&'static str> {
+    let bytes = raw.as_bytes();
+    if bytes.len() < 2 || bytes.len() > 3 {
+        return None;
+    }
+    let (num, suffix) = match bytes {
+        [a, b] if a.is_ascii_digit() => (*a - b'0', *b),
+        [a, b, c] if a.is_ascii_digit() && b.is_ascii_digit() => {
+            ((*a - b'0') * 10 + (*b - b'0'), *c)
+        }
+        _ => return None,
+    };
+    if !(1..=12).contains(&num) {
+        return None;
+    }
+
+    const CAMELOT_MINOR: [&str; 12] = [
+        "G#m", "D#m", "A#m", "Fm", "Cm", "Gm", "Dm", "Am", "Em", "Bm", "F#m", "C#m",
+    ];
+    const CAMELOT_MAJOR: [&str; 12] = [
+        "B", "F#", "C#", "G#", "D#", "A#", "F", "C", "G", "D", "A", "E",
+    ];
+    const OPEN_MINOR: [&str; 12] = [
+        "Am", "Em", "Bm", "F#m", "C#m", "G#m", "D#m", "A#m", "Fm", "Cm", "Gm", "Dm",
+    ];
+    const OPEN_MAJOR: [&str; 12] = [
+        "C", "G", "D", "A", "E", "B", "F#", "C#", "G#", "D#", "A#", "F",
+    ];
+
+    let idx = (num - 1) as usize;
+    match suffix.to_ascii_lowercase() {
+        b'a' => Some(CAMELOT_MINOR[idx]),
+        b'b' => Some(CAMELOT_MAJOR[idx]),
+        b'm' => Some(OPEN_MINOR[idx]),
+        b'd' => Some(OPEN_MAJOR[idx]),
+        _ => None,
+    }
+}
+
+/// Parse a musical key name into standard notation (sharps, stratum-dsp style).
+fn parse_musical_key(raw: &str) -> Option<String> {
+    let normalized = raw.trim().to_ascii_lowercase();
+    let mut chars = normalized.chars().peekable();
+
+    let note_letter = match chars.next()? {
+        c @ 'a'..='g' => c,
+        _ => return None,
+    };
+    let accidental = match chars.peek().copied() {
+        Some('#') | Some('♯') => {
+            chars.next();
+            Some('#')
+        }
+        Some('b') | Some('♭') => {
+            // Flat accidental. "Bm"/"Bmin"/"B major" never reach this branch because the
+            // character after the B note is 'm' or a space, not 'b'.
+            chars.next();
+            Some('b')
+        }
+        _ => None,
+    };
+
+    let rest: String = chars.collect();
+    let mode = parse_key_mode(rest.trim())?;
+
+    let semitone = match (note_letter, accidental) {
+        ('c', None) => 0,
+        ('c', Some('#')) => 1,
+        ('d', Some('b')) => 1,
+        ('d', None) => 2,
+        ('d', Some('#')) => 3,
+        ('e', Some('b')) => 3,
+        ('e', None) => 4,
+        ('f', Some('b')) => 4,
+        ('e', Some('#')) => 5,
+        ('f', None) => 5,
+        ('f', Some('#')) => 6,
+        ('g', Some('b')) => 6,
+        ('g', None) => 7,
+        ('g', Some('#')) => 8,
+        ('a', Some('b')) => 8,
+        ('a', None) => 9,
+        ('a', Some('#')) => 10,
+        ('b', Some('b')) => 10,
+        ('b', None) => 11,
+        ('c', Some('b')) => 11,
+        ('b', Some('#')) => 0,
+        _ => return None,
+    };
+
+    const SHARP_NAMES: [&str; 12] = [
+        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+    ];
+    let name = SHARP_NAMES[semitone as usize];
+    Some(match mode {
+        KeyMode::Major => name.to_string(),
+        KeyMode::Minor => format!("{name}m"),
+    })
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum KeyMode {
+    Major,
+    Minor,
+}
+
+fn parse_key_mode(raw: &str) -> Option<KeyMode> {
+    let m = raw.trim().to_ascii_lowercase().replace(['-', '_'], " ");
+    let m = m.split_whitespace().collect::<Vec<_>>().join(" ");
+    match m.as_str() {
+        "" | "maj" | "major" | "dur" => Some(KeyMode::Major),
+        "m" | "min" | "minor" | "moll" => Some(KeyMode::Minor),
+        _ => None,
+    }
+}
+
+/// Normalize a tag key value to standard notation (Am, F#, C#m) as produced by
+/// stratum-dsp's `Key::name()`. Accepts Camelot, Open Key, and common spelled-out or
+/// abbreviated musical notation. Returns `None` for anything unrecognized so the track
+/// falls through to normal analysis.
+fn normalize_key(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if let Some(key) = parse_numbered_key(raw) {
+        return Some(key.to_string());
+    }
+    parse_musical_key(raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lofty::tag::TagType;
+
+    /// The tag path needs no database state and no real artwork directory, so an
+    /// in-memory connection and a throwaway path are enough.
+    fn service() -> LibraryService {
+        LibraryService::new(
+            Arc::new(Mutex::new(Connection::open_in_memory().unwrap())),
+            PathBuf::from("/tmp"),
+        )
+    }
+
+    #[test]
+    fn extract_bpm_reads_integer_bpm_tag() {
+        let mut tag = Tag::new(TagType::Id3v2);
+        tag.insert_text(ItemKey::IntegerBpm, "120".to_string());
+
+        assert_eq!(service().extract_bpm(&tag), Some(120.0));
+    }
+
+    #[test]
+    fn extract_key_reads_initial_key_tag_trimmed() {
+        let mut tag = Tag::new(TagType::Id3v2);
+        tag.insert_text(ItemKey::InitialKey, "Am ".to_string());
+
+        assert_eq!(service().extract_key(&tag), Some("Am".to_string()));
+    }
+
+    #[test]
+    fn empty_tag_yields_no_bpm_or_key() {
+        let tag = Tag::new(TagType::Id3v2);
+
+        assert_eq!(service().extract_bpm(&tag), None);
+        assert_eq!(service().extract_key(&tag), None);
+    }
+
+    #[test]
+    fn extract_bpm_rejects_non_positive_and_implausible_values() {
+        let mut tag = Tag::new(TagType::Id3v2);
+
+        for value in ["0", "-1", "39.9", "300.1", "999", "abc"] {
+            tag.insert_text(ItemKey::IntegerBpm, value.to_string());
+            assert_eq!(
+                service().extract_bpm(&tag),
+                None,
+                "BPM {value} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn extract_bpm_accepts_plausible_range() {
+        let mut tag = Tag::new(TagType::Id3v2);
+
+        for (value, expected) in [
+            ("40", 40.0),
+            ("128", 128.0),
+            ("300", 300.0),
+            ("174.5", 174.5),
+        ] {
+            tag.insert_text(ItemKey::IntegerBpm, value.to_string());
+            assert_eq!(
+                service().extract_bpm(&tag),
+                Some(expected),
+                "BPM {value} should be accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn normalize_key_accepts_camelot_notation() {
+        assert_eq!(normalize_key("8A"), Some("Am".to_string()));
+        assert_eq!(normalize_key("11B"), Some("A".to_string()));
+        assert_eq!(normalize_key("1A"), Some("G#m".to_string()));
+        assert_eq!(normalize_key("12B"), Some("E".to_string()));
+    }
+
+    #[test]
+    fn normalize_key_accepts_open_key_notation() {
+        assert_eq!(normalize_key("1m"), Some("Am".to_string()));
+        assert_eq!(normalize_key("6d"), Some("B".to_string()));
+        assert_eq!(normalize_key("8m"), Some("A#m".to_string()));
+        assert_eq!(normalize_key("10d"), Some("D#".to_string()));
+    }
+
+    #[test]
+    fn normalize_key_accepts_spelled_out_and_abbreviated_notation() {
+        for (input, expected) in [
+            ("A minor", "Am"),
+            ("Amin", "Am"),
+            ("A min", "Am"),
+            ("Abm", "G#m"),
+            ("G#m", "G#m"),
+            ("C major", "C"),
+            ("F#", "F#"),
+            ("Db", "C#"),
+            ("Bb minor", "A#m"),
+        ] {
+            assert_eq!(
+                normalize_key(input),
+                Some(expected.to_string()),
+                "key {input} should normalize to {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn normalize_key_returns_none_for_unrecognized_values() {
+        for input in ["", "  ", "not a key", "13A", "0B", "1x", "H#", "Z minor"] {
+            assert_eq!(normalize_key(input), None, "key {input} should be rejected");
+        }
+    }
+
+    #[test]
+    fn extract_key_normalizes_tag_value() {
+        let mut tag = Tag::new(TagType::Id3v2);
+        tag.insert_text(ItemKey::InitialKey, "8A".to_string());
+
+        assert_eq!(service().extract_key(&tag), Some("Am".to_string()));
+    }
+
+    #[test]
+    fn extract_key_rejects_unrecognized_notation() {
+        let mut tag = Tag::new(TagType::Id3v2);
+        tag.insert_text(ItemKey::InitialKey, "not a key".to_string());
+
+        assert_eq!(service().extract_key(&tag), None);
     }
 }
