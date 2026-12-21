@@ -3,6 +3,7 @@
 	import Icon from '$lib/components/common/Icon.svelte'
 	import { syncPhase, isSyncAvailable, isSignedIn, syncStatus, syncErrorMessageKey } from '$shared/stores/cloudSync'
 	import { translate } from '$shared/i18n'
+	import Avatar from './Avatar.svelte'
 
 	type Props = {
 		onclick?: () => void
@@ -27,16 +28,16 @@
 		}
 	})
 
-	const iconColor = $derived.by(() => {
+	const dotClass = $derived.by(() => {
 		switch ($syncPhase) {
 			case 'syncing':
-				return 'text-brand-primary'
+				return 'bg-brand-primary animate-pulse'
 			case 'offline':
-				return 'text-amber-500'
+				return 'bg-warning'
 			case 'error':
-				return 'text-red-500'
+				return 'bg-danger'
 			default:
-				return 'text-text-primary'
+				return 'bg-success'
 		}
 	})
 </script>
@@ -45,17 +46,23 @@
 	<Tooltip text={tooltipText} position="bottom" delay={250}>
 		<button
 			type="button"
-			class="flex h-8 w-8 items-center justify-center rounded-md transition-colors hover:cursor-pointer hover:bg-surface-2 {iconColor}"
+			class="flex h-8 w-8 items-center justify-center rounded-md transition-colors hover:cursor-pointer hover:bg-surface-2"
+			aria-label={tooltipText}
 			{onclick}
 		>
-			{#if $syncPhase === 'syncing'}
-				<Icon name="loader" class="h-[18px] w-[18px] animate-spin" />
-			{:else if $syncPhase === 'error' || $syncPhase === 'offline'}
-				<Icon name="cloud-off" class="h-[18px] w-[18px]" />
-			{:else if $isSignedIn}
-				<Icon name="cloud" class="h-[18px] w-[18px]" />
+			{#if $isSignedIn}
+				<span class="relative">
+					<Avatar
+						photoUrl={$syncStatus.photo_url}
+						name={$syncStatus.display_name}
+						email={$syncStatus.email}
+						size={26}
+					/>
+					<span class="absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full border-2 border-surface-1 {dotClass}"
+					></span>
+				</span>
 			{:else}
-				<Icon name="cloud-off" class="h-[18px] w-[18px]" />
+				<Icon name="cloud-off" class="h-[18px] w-[18px] text-text-primary" />
 			{/if}
 		</button>
 	</Tooltip>

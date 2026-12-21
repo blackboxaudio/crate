@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The cloud sync button in the desktop toolbar now shows your profile picture with a colored status dot, like on mobile
 - Discovery filters and sort are now remembered per device: the Liked / New / Purchased / Downloaded filters and the sort order on desktop and mobile, plus the tag filter on mobile, come back after a restart or when iOS reloads the app in the background, so the feed and preview playback pick up with the same filters (search still starts empty)
 - Discovery search now only narrows which releases are listed: it no longer dims, hides, or skips the other tracks on a release you found by searching, and typing a search while a preview plays no longer changes what's up next
 
