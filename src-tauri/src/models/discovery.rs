@@ -12,7 +12,8 @@ pub const DISCOVERY_RELEASE_ID_NAMESPACE: uuid::Uuid =
 /// Resolved playback endpoint for one track: the localhost proxy URL, or — iOS with the
 /// audio fully cached on disk — a direct `file://` URL into the audio cache together with
 /// the cached file's recorded MIME type (the cache files are extensionless, so AVPlayer
-/// needs the type out-of-band).
+/// needs the type out-of-band). SoundCloud proxy URLs carry a MIME type too when the track is
+/// served as MP4, since that varies by track.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewStream {

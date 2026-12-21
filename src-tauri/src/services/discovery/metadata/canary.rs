@@ -60,16 +60,23 @@ async fn check_metadata(url: &str) -> Result<()> {
     Ok(())
 }
 
-/// Download a release's first stream in full with the proxy's own downloader.
+/// Download a release's first stream in full with the proxy's own downloader. The file is kept in
+/// `$CRATE_CANARY_OUT` when it is set.
 async fn check_first_stream(source: &str, streams: &[StreamInfo]) -> Result<()> {
     let stream = streams
         .first()
         .ok_or_else(|| CrateError::Discovery("no streams".into()))?;
     let client = build_client()?;
-    let dest = std::env::temp_dir().join(format!("crate-canary-{source}-{}", std::process::id()));
+    let keep_dir = std::env::var_os("CRATE_CANARY_OUT").map(std::path::PathBuf::from);
+    let dest = keep_dir
+        .clone()
+        .unwrap_or_else(std::env::temp_dir)
+        .join(format!("crate-canary-{source}-{}", std::process::id()));
     let ua = stream.proxy_ua.as_deref().unwrap_or_default();
     let result = download_stream_to_disk(&client, &stream.stream_url, ua, &dest).await;
-    let _ = std::fs::remove_file(&dest);
+    if keep_dir.is_none() {
+        let _ = std::fs::remove_file(&dest);
+    }
 
     let (content_type, size) = result?;
     if !content_type.starts_with("audio/") || size < 100_000 {
