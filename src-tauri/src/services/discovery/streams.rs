@@ -568,8 +568,9 @@ pub async fn extract_youtube_streams(url: &str) -> Result<Vec<StreamInfo>> {
 /// the client retried once before moving down the chain. Transport errors also get one retry.
 ///
 /// An `OK` answer is not proof of a playable stream, so each URL is checked against the CDN
-/// before it is returned. A refusal replaces the session too: refusals can apply to every
-/// video requested under one visitor identity, which would otherwise be reused for hours.
+/// before it is returned. A refusal moves on to the next client with the same session: refusals
+/// are specific to a client, and a fresh session rarely changes the outcome yet costs a youtube.com
+/// homepage load per refused track.
 pub async fn extract_single_youtube_stream(video_id: &str, position: i32) -> Result<StreamInfo> {
     const MAX_ATTEMPTS: u32 = 2;
 
@@ -628,7 +629,6 @@ pub async fn extract_single_youtube_stream(video_id: &str, position: i32) -> Res
                                 config.client_name,
                             );
                             last_error = e;
-                            session = metadata::reset_yt_session(&session).await;
                             break;
                         }
                     },
@@ -663,14 +663,13 @@ pub async fn extract_single_youtube_stream(video_id: &str, position: i32) -> Res
     Err(last_error)
 }
 
-/// Byte offset for [`check_cdn_access`]: just past the first megabyte, which YouTube's CDN
-/// serves even for streams it refuses to serve in full, or the last byte of a shorter file.
+/// Byte offset for [`check_cdn_access`]: the last byte of the file. YouTube's CDN serves roughly
+/// the first megabyte even of streams it refuses to serve in full, and where it stops varies, so
+/// a byte near that mark can succeed on a stream whose download is then refused.
 pub(crate) fn cdn_check_offset(stream_url: &str) -> u64 {
-    const PAST_FREE_PREFIX: u64 = 1024 * 1024;
-
     metadata::extract_query_param(stream_url, "clen")
         .and_then(|len| len.parse::<u64>().ok())
-        .map_or(0, |len| PAST_FREE_PREFIX.min(len.saturating_sub(1)))
+        .map_or(0, |len| len.saturating_sub(1))
 }
 
 /// Confirm the CDN will serve a stream by requesting a single byte of it. Only an HTTP error
