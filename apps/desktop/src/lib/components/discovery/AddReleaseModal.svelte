@@ -12,6 +12,7 @@
 	import { Modal, Input, Select, Button, Text, Spinner } from '$lib/components/common'
 	import { BulkImportView } from '$lib/components/discovery'
 	import { translate } from '$shared/i18n'
+	import { fetchErrorKey } from '$shared/utils/discoveryErrors'
 	import { autoFetchMetadata } from '$shared/stores/settings'
 	import { listen } from '@tauri-apps/api/event'
 	import { onMount } from 'svelte'
@@ -375,7 +376,7 @@
 				{:else if unsupportedUrl}
 					<Text size="xs" color="danger" class="mt-2">{$translate('discovery.unsupportedUrl')}</Text>
 				{:else if fetchError}
-					<Text size="xs" color="danger" class="mt-2">{$translate('discovery.fetchError')}</Text>
+					<Text size="xs" color="danger" class="mt-2">{$translate(fetchErrorKey(fetchError))}</Text>
 				{/if}
 			</div>
 

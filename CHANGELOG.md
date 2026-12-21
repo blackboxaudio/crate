@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - The cloud sync button in the desktop toolbar now shows your profile picture with a colored status dot, like on mobile
 - Discovery filters and sort are now remembered per device: the Liked / New / Purchased / Downloaded filters and the sort order on desktop and mobile, plus the tag filter on mobile, come back after a restart or when iOS reloads the app in the background, so the feed and preview playback pick up with the same filters (search still starts empty)
 - Discovery search now only narrows which releases are listed: it no longer dims, hides, or skips the other tracks on a release you found by searching, and typing a search while a preview plays no longer changes what's up next
+- Scanning a Discogs artist or label page no longer loads every release's tracks ahead of time; tracks and previews load for the releases you add, and requests wait and retry when Discogs' request limit is reached
 
 ### Fixed
 
@@ -22,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Fixed cloud sync showing "Offline" after a single failed request, such as the first one after waking from sleep: brief failures now retry quietly, server and connection problems show as errors instead of offline, and sync recovers by itself after launching without a connection
 - Fixed SoundCloud previews failing for nearly every track after SoundCloud stopped offering plain MP3 streams: previews now play from its AAC streams, and tracks only offered in protected or snippet form are greyed out as having no preview
 - Fixed queued previews failing on iOS when a track's stream link expired before its turn came: the link is now renewed when the track starts
+- Fixed adding, refreshing, and following Discogs releases, artists, and labels, which stopped working when Discogs began requiring every request to be authenticated; no Discogs account is needed
 
 ## [0.3.1] - 2026-11-09
 

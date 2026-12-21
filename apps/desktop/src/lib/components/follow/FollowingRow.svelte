@@ -2,6 +2,7 @@
 	import type { FollowedSource } from '$shared/types'
 	import { AlbumArt, Icon, IconButton, Tooltip, Checkbox, Spinner } from '$lib/components/common'
 	import { formatRelativeDate } from '$shared/utils'
+	import { isDiscogsAccessError } from '$shared/utils/discoveryErrors'
 	import { translate } from '$shared/i18n'
 
 	type Props = {
@@ -29,6 +30,12 @@
 		onSetType,
 		onContextMenu,
 	}: Props = $props()
+
+	const errorText = $derived(
+		isDiscogsAccessError(source.lastError)
+			? $translate('discovery.discogsAccessError')
+			: (source.lastError ?? $translate('discovery.following.sourceError'))
+	)
 
 	function domain(url: string): string {
 		try {
@@ -99,7 +106,7 @@
 
 		<div class="shrink-0 text-right">
 			{#if source.health === 'error' || source.health === 'rate_limited'}
-				<Tooltip text={source.lastError ?? $translate('discovery.following.sourceError')} position="top" delay={250}>
+				<Tooltip text={errorText} position="top" delay={250}>
 					<span class="inline-flex items-center gap-1 text-[11px] text-amber-500">
 						<Icon name="alert-circle" class="h-3.5 w-3.5" />
 						{$translate('discovery.following.sourceError')}

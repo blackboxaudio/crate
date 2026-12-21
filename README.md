@@ -141,6 +141,8 @@ For signed release builds via CI, see [`.github/MOBILE_DISTRIBUTION.md`](.github
 
 The iOS scripts first generate `src-tauri/Info.ios.plist` (adds background-audio mode for preview playback, and the OAuth callback URL scheme for cloud sign-in). The scheme is derived from `ios_oauth_client_id` in `src-tauri/cloud_sync.config.json` (see `cloud_sync.config.example.json`); without it the app still builds, but cloud sign-in is unavailable.
 
+Importing from Discogs needs a Discogs application credential. Copy `src-tauri/discogs.config.example.json` to `src-tauri/discogs.config.json` and fill in the consumer key and secret from your [Discogs developer settings](https://www.discogs.com/settings/developers); without it the app still builds, but Discogs imports fail.
+
 ## 🔗 Links
 
 - [Website & Downloads](https://crate.bbx-audio.com)

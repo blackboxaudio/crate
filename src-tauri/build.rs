@@ -1,5 +1,6 @@
 fn main() {
     bake_cloud_sync_config();
+    bake_discogs_config();
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let is_mobile_target = target_os == "ios" || target_os == "android";
     if std::env::var_os("CARGO_FEATURE_DESKTOP").is_none() && !is_mobile_target {
@@ -79,6 +80,37 @@ fn bake_cloud_sync_config() {
             .filter(|s| !s.is_empty());
         if let Some(value) = value {
             println!("cargo:rustc-env={var}={value}");
+        }
+    }
+}
+
+/// Bake the Discogs application credential into the binary, for `metadata/discogs_auth.rs`.
+///
+/// Unlike the cloud-sync config this is baked for desktop too, so there is one way to load it. An
+/// environment variable (CI secrets) wins over `discogs.config.json`. When neither is set the
+/// build still succeeds, but every Discogs request fails with a clear error.
+fn bake_discogs_config() {
+    const FIELDS: &[(&str, &str)] = &[
+        ("consumer_key", "DISCOGS_CONSUMER_KEY"),
+        ("consumer_secret", "DISCOGS_CONSUMER_SECRET"),
+    ];
+
+    println!("cargo:rerun-if-changed=discogs.config.json");
+    let config: Option<serde_json::Value> = std::fs::read_to_string("discogs.config.json")
+        .ok()
+        .and_then(|json| serde_json::from_str(&json).ok());
+
+    for &(field, var) in FIELDS {
+        println!("cargo:rerun-if-env-changed={var}");
+        let value = std::env::var(var)
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| Some(config.as_ref()?.get(field)?.as_str()?.to_string()));
+        match value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            Some(value) => println!("cargo:rustc-env={var}={value}"),
+            None => println!(
+                "cargo:warning={var} is not set and discogs.config.json has no {field}; Discogs importing will not work in this build"
+            ),
         }
     }
 }

@@ -413,6 +413,7 @@
 		"removeDownload": "Ta bort nedladdning",
 		"downloadFailed": "Kunde inte ladda ned för offline",
 		"fetchError": "Kunde inte hämta metadata från denna URL",
+		"discogsAccessError": "Discogs tar just nu inte emot förfrågningar från den här appen. Kontrollera om det finns en appuppdatering.",
 		"unsupportedUrl": "Denna URL stöds inte",
 		"shareNoUrl": "Ingen länk hittad i den delade texten",
 		"tracks": "Spår",

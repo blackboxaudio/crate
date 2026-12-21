@@ -413,6 +413,7 @@
 		"removeDownload": "Remove Download",
 		"downloadFailed": "Failed to download for offline",
 		"fetchError": "Failed to fetch metadata from this URL",
+		"discogsAccessError": "Discogs isn't accepting requests from this app right now. Check for an app update.",
 		"unsupportedUrl": "This URL is not supported",
 		"shareNoUrl": "No link found in the shared text",
 		"tracks": "Tracks",

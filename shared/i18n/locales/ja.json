@@ -413,6 +413,7 @@
 		"removeDownload": "ダウンロードを削除",
 		"downloadFailed": "オフライン用のダウンロードに失敗しました",
 		"fetchError": "このURLからメタデータを取得できませんでした",
+		"discogsAccessError": "現在、Discogsはこのアプリからのリクエストを受け付けていません。アプリのアップデートを確認してください。",
 		"unsupportedUrl": "このURLはサポートされていません",
 		"shareNoUrl": "共有テキストからリンクが見つかりませんでした",
 		"tracks": "トラック",

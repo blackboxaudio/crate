@@ -1,7 +1,7 @@
 use crate::error::{CrateError, Result};
 
 use super::youtube::parse_youtube_url;
-use super::{is_compilation, FetchedMetadata, FetchedTrack};
+use super::{discogs_auth, is_compilation, jittered_delay, FetchedMetadata, FetchedTrack};
 
 // =============================================================================
 // Discogs
@@ -98,23 +98,43 @@ pub(super) fn parse_discogs_duration(s: &str) -> Option<i64> {
     }
 }
 
+/// Waits before retrying a rate-limited request. Discogs counts requests over a moving 60 seconds
+/// and the 60 per minute are shared by every Crate user, so a 429 usually clears within seconds
+/// and isn't this user's doing. Kept well under the 60 second page scan timeout.
+const RATE_LIMIT_RETRY_DELAYS_MS: [u64; 2] = [5_000, 15_000];
+
 /// Send a GET to a Discogs API endpoint with status-code validation.
 ///
-/// Returns the parsed JSON body, or a descriptive error for rate-limiting (429),
-/// other non-success status codes, or Discogs-level `message` errors.
+/// Returns the parsed JSON body, or a descriptive error for a missing or rejected
+/// credential, rate-limiting that outlasts the retries (429), other non-success status
+/// codes, or Discogs-level `message` errors.
 async fn discogs_api_get(client: &reqwest::Client, url: &str) -> Result<serde_json::Value> {
-    let response = client
-        .get(url)
-        .header("User-Agent", "CrateApp/0.1")
-        .send()
-        .await
-        .map_err(|e| CrateError::Discovery(format!("Discogs API request failed: {e}")))?;
+    let authorization = discogs_auth::authorization()?;
+    let mut retry_delays = RATE_LIMIT_RETRY_DELAYS_MS.iter();
+    let response = loop {
+        let response = client
+            .get(url)
+            .header("User-Agent", "CrateApp/0.1")
+            .header("Authorization", &authorization)
+            .send()
+            .await
+            .map_err(|e| CrateError::Discovery(format!("Discogs API request failed: {e}")))?;
+
+        if response.status() != reqwest::StatusCode::TOO_MANY_REQUESTS {
+            break response;
+        }
+        let Some(&delay) = retry_delays.next() else {
+            return Err(CrateError::Discovery(
+                "Discogs API rate limit exceeded — please wait a moment and try again".into(),
+            ));
+        };
+        log::info!("Discogs rate limit reached, retrying in about {delay} ms");
+        tokio::time::sleep(jittered_delay(delay)).await;
+    };
 
     let status = response.status();
-    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-        return Err(CrateError::Discovery(
-            "Discogs API rate limit exceeded — please wait a moment and try again".into(),
-        ));
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        return Err(discogs_auth::rejected());
     }
     if !status.is_success() {
         return Err(CrateError::Discovery(format!(
@@ -431,7 +451,6 @@ pub(super) async fn scan_discogs_page(
     Option<String>,
     Option<String>,
 )> {
-    use super::jittered_delay;
     use tauri::Emitter;
 
     const MAX_PAGES: u32 = 10;

@@ -2,6 +2,7 @@ mod bandcamp;
 pub mod bandcamp_fan;
 mod common;
 mod discogs;
+mod discogs_auth;
 mod soundcloud;
 mod youtube;
 

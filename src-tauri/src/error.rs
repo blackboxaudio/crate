@@ -50,6 +50,11 @@ pub enum CrateError {
     #[error("Discovery error: {0}")]
     Discovery(String),
 
+    /// Discogs has no usable credential from us: none was baked into this build, or it rejected
+    /// the one we sent. Not fixable by the user retrying, so the UI words it differently.
+    #[error("Discogs access error: {0}")]
+    DiscogsAuth(String),
+
     #[error("Backup error: {0}")]
     Backup(String),
 
