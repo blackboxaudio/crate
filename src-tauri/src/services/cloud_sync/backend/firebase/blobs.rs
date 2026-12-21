@@ -98,7 +98,7 @@ impl BlobStore for FirebaseBlobs {
             .body(compressed);
         let resp = tokio::time::timeout(deadline, request.send())
             .await
-            .map_err(|_| CrateError::CloudSyncNetwork("blob upload timed out".into()))?
+            .map_err(|_| CrateError::CloudSyncInterrupted("blob upload timed out".into()))?
             .map_err(|e| rest::send_error("blob upload request", e))?;
         if !resp.status().is_success() {
             return Err(rest::http_error("blob upload", resp).await);
@@ -126,10 +126,10 @@ impl BlobStore for FirebaseBlobs {
             }
             resp.bytes()
                 .await
-                .map_err(|e| CrateError::CloudSyncNetwork(format!("blob download body: {e}")))
+                .map_err(|e| rest::body_error("blob download body", e))
         })
         .await
-        .map_err(|_| CrateError::CloudSyncNetwork("blob download timed out".into()))??;
+        .map_err(|_| CrateError::CloudSyncInterrupted("blob download timed out".into()))??;
         log::info!(
             "cloud_sync: downloaded blob {} ({:.1} KiB gz)",
             basename(key),

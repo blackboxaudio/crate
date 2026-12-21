@@ -56,7 +56,7 @@ fn expires_at(expires_in: &str) -> SystemTime {
 }
 
 /// Map a non-success auth-endpoint response. Rate limits and server errors are transient
-/// (`rest::http_error` → the runtime shows `Offline` and retries) — a securetoken 429/5xx
+/// (`rest::http_error` → the runtime retries before showing them) — a securetoken 429/5xx
 /// hiccup must not surface as a hard "sign in again" error. Genuine credential failures
 /// (400/401/403: `INVALID_REFRESH_TOKEN`, `TOKEN_EXPIRED`, `USER_DISABLED`, …) become
 /// `CloudSyncAuth` carrying only the sanitized token.
@@ -144,7 +144,7 @@ impl AuthBackend for FirebaseAuth {
         let p: RefreshResponse = resp
             .json()
             .await
-            .map_err(|e| CrateError::CloudSyncAuth(format!("token refresh decode: {e}")))?;
+            .map_err(|e| rest::body_error("token refresh body", e))?;
         // securetoken omits profile fields; the orchestrator repatches them from cache.
         Ok(AuthSession {
             uid: p.user_id,

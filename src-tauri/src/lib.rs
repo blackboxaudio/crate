@@ -778,7 +778,7 @@ pub fn run() {
                             if tick.is_multiple_of(2) {
                                 if let Err(e) = cloud_state.run_pull().await {
                                     // A transient connectivity failure is expected while
-                                    // offline (already surfaced as the `Offline` phase) —
+                                    // offline (surfaced as the `Offline` phase if it lasts) —
                                     // don't spam warnings every poll.
                                     if e.is_transient() {
                                         log::debug!("cloud_sync: pull offline: {e}");
@@ -787,7 +787,7 @@ pub fn run() {
                                     }
                                 }
                             }
-                            match cloud_state.dirty_quiescent(quiescent) {
+                            match cloud_state.push_due(quiescent).await {
                                 Ok(true) => {
                                     if let Err(e) = cloud_state.run_push().await {
                                         if e.is_transient() {

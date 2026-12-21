@@ -86,25 +86,30 @@ pub enum CrateError {
     #[error("Cloud sync merge error ({bucket}): {message}")]
     CloudSyncMerge { bucket: String, message: String },
 
-    /// A transient connectivity failure (connect/timeout/DNS, HTTP 429, HTTP 5xx).
-    /// Distinct from [`CrateError::CloudSync`] so the runtime can surface `Offline`
-    /// (and recover) instead of a hard `Error`.
+    /// The sync backend couldn't be reached at all (DNS, connect or TLS failure). The only
+    /// failure that suggests the device is offline.
     #[error("Cloud sync network error: {0}")]
     CloudSyncNetwork(String),
+
+    /// A sync request was cut off or timed out after connecting, e.g. on a pooled connection
+    /// that died during sleep. Worth retrying, but not evidence of being offline.
+    #[error("Cloud sync connection interrupted: {0}")]
+    CloudSyncInterrupted(String),
 
     #[error("Internal lock error")]
     LockPoisoned,
 }
 
 impl CrateError {
-    /// Whether this failure is worth surfacing as `Offline` (and retrying) rather than
-    /// a hard `Error`: connectivity failures, rate limits, server errors, and manifest
-    /// CAS conflicts (the dirty queue survives an aborted push, so the debounce loop
-    /// retries it automatically).
+    /// Whether this failure may clear on its own and is worth retrying before it's shown:
+    /// connectivity failures, rate limits, server errors, and manifest CAS conflicts (the
+    /// dirty queue survives an aborted push, so the debounce loop retries it automatically).
     pub fn is_transient(&self) -> bool {
         match self {
-            CrateError::CloudSyncNetwork(_) => true,
-            CrateError::CloudSyncHttp { status, .. } => *status == 429 || *status >= 500,
+            CrateError::CloudSyncNetwork(_) | CrateError::CloudSyncInterrupted(_) => true,
+            CrateError::CloudSyncHttp { status, .. } => {
+                matches!(*status, 408 | 429) || *status >= 500
+            }
             CrateError::CloudSyncConflict => true,
             _ => false,
         }

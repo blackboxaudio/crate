@@ -125,10 +125,10 @@ impl FirebaseBackend {
             // (`blobs::transfer_timeout`) for the request-body send an inactivity
             // timeout can't see.
             .read_timeout(std::time::Duration::from_secs(60))
-            // Google's frontend closes idle HTTP/2 connections sooner than reqwest's default
-            // 90s pool timeout, and reusing a dead one fails the next call with "error sending
-            // request" — a transient error the runtime surfaces as a spurious `Offline`. Drop
-            // idle connections well before Google does, and keepalive-probe active ones.
+            // Reusing a connection the server has closed fails the next call with "error sending
+            // request", so drop idle ones well before reqwest's default 90s and keepalive-probe
+            // active ones. This can't cover sleep: the idle clock (`Instant`) stops with the Mac,
+            // so the first request after a wake may still fail. `SyncHealth` absorbs that.
             .pool_idle_timeout(std::time::Duration::from_secs(15))
             .tcp_keepalive(std::time::Duration::from_secs(30))
             .build()

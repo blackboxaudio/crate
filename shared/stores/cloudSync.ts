@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import type { CloudSyncStatus, CloudSyncPhase, CloudSyncErrorKind, CloudDeviceRecord, LibraryRoot } from '../types'
 import * as cloudSyncApi from '../api/cloudSync'
 import { translate } from '../i18n'
+import { isOnline } from './connectivity'
 import { toastStore } from './toast'
 import { isMobile } from '../utils/platform'
 
@@ -103,6 +104,15 @@ const initialState: CloudSyncState = {
 
 const POLL_INTERVAL_MS = 5000
 
+/** How often mobile retries while a failure is showing and the app is open. */
+const FOREGROUND_RETRY_MS = 30_000
+
+/** Failures that can clear without the user doing anything. */
+function isRecoverable(status: CloudSyncStatus): boolean {
+	if (status.phase === 'offline') return true
+	return status.phase === 'error' && ['network', 'server', 'quota', 'conflict'].includes(status.last_error_kind ?? '')
+}
+
 // =============================================================================
 // Store
 // =============================================================================
@@ -113,6 +123,8 @@ function createCloudSyncStore() {
 	let pollTimer: ReturnType<typeof setInterval> | null = null
 	let overrideUnlisten: UnlistenFn | null = null
 	let foregroundCleanup: (() => void) | null = null
+	let foregroundPass: Promise<void> | null = null
+	let foregroundRetry: ReturnType<typeof setTimeout> | null = null
 
 	async function pollStatus() {
 		try {
@@ -126,17 +138,34 @@ function createCloudSyncStore() {
 	/**
 	 * Mobile foreground sync: one pull-then-push pass, then refresh the status indicator. Unlike
 	 * desktop (which runs an always-on poll loop), mobile has no background loop, so this runs on
-	 * launch and every time the app returns to the foreground. Failures are swallowed — a transient
-	 * offline error already surfaces via the `Offline` phase, and this fires often enough that a
-	 * toast would be intrusive.
+	 * launch, every time the app returns to the foreground, and when the connection comes back.
+	 * Failures are swallowed — they surface via the sync phase, and this fires often enough that a
+	 * toast would be intrusive. While a recoverable failure shows, it keeps retrying so the status
+	 * clears without the user leaving the app. Overlapping triggers share one pass.
 	 */
-	async function foregroundSync() {
+	function foregroundSync(): Promise<void> {
+		foregroundPass ??= runForegroundPass().finally(() => (foregroundPass = null))
+		return foregroundPass
+	}
+
+	async function runForegroundPass() {
+		clearForegroundRetry()
 		try {
 			await cloudSyncApi.syncForeground()
 		} catch {
 			// Silent — offline/foreground failures reflect in the sync phase, not a toast.
 		}
 		await pollStatus()
+		if (foregroundCleanup && isRecoverable(get({ subscribe }).status)) {
+			foregroundRetry = setTimeout(() => {
+				if (document.visibilityState === 'visible') void foregroundSync()
+			}, FOREGROUND_RETRY_MS)
+		}
+	}
+
+	function clearForegroundRetry() {
+		if (foregroundRetry) clearTimeout(foregroundRetry)
+		foregroundRetry = null
 	}
 
 	/**
@@ -278,6 +307,8 @@ function createCloudSyncStore() {
 					update((s) => ({ ...s, status }))
 				}
 				console.error('Sync failed:', error)
+				// Desktop's poll loop retries on its own.
+				if (foregroundCleanup) void foregroundSync()
 			}
 		},
 
@@ -394,8 +425,8 @@ function createCloudSyncStore() {
 
 		/**
 		 * Mobile-only: sync on launch and whenever the app returns to the foreground, in place of an
-		 * always-on poll. Listens for `visibilitychange` (tab/app becomes visible) and window `focus`,
-		 * and kicks an initial pass immediately. Desktop keeps using `startPolling` instead.
+		 * always-on poll. Listens for `visibilitychange` (tab/app becomes visible), window `focus` and
+		 * `online`, and kicks an initial pass immediately. Desktop keeps using `startPolling` instead.
 		 */
 		startForegroundSync() {
 			if (foregroundCleanup) return
@@ -405,9 +436,12 @@ function createCloudSyncStore() {
 			const onFocus = () => void foregroundSync()
 			document.addEventListener('visibilitychange', onVisible)
 			window.addEventListener('focus', onFocus)
+			window.addEventListener('online', onVisible)
 			foregroundCleanup = () => {
 				document.removeEventListener('visibilitychange', onVisible)
 				window.removeEventListener('focus', onFocus)
+				window.removeEventListener('online', onVisible)
+				clearForegroundRetry()
 			}
 			void foregroundSync()
 			// Arm opportunistic background sync on launch too (no-ops in the backend when signed out).
@@ -454,7 +488,17 @@ export const cloudSyncStore = createCloudSyncStore()
 
 export const syncStatus = derived(cloudSyncStore, ($s) => $s.status)
 
-export const syncPhase = derived(cloudSyncStore, ($s) => $s.status.phase)
+/**
+ * The phase every sync indicator shows. Desktop's poll loop notices a lost connection by itself;
+ * mobile has no loop, so there the webview's "definitely offline" fills in, which also keeps the
+ * indicators in step with the offline banner. A problem that isn't about the connection stays shown.
+ */
+export const syncPhase = derived([cloudSyncStore, isOnline], ([$s, $isOnline]): CloudSyncPhase => {
+	const { phase, last_error_kind } = $s.status
+	if ($isOnline || !isMobile()) return phase
+	if (phase === 'idle' || phase === 'syncing') return 'offline'
+	return phase === 'error' && last_error_kind === 'network' ? 'offline' : phase
+})
 
 export const isSignedIn = derived(
 	cloudSyncStore,

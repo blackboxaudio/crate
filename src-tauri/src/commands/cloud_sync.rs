@@ -143,9 +143,20 @@ pub async fn pull_now(state: State<'_, Arc<CloudSyncState>>) -> Result<()> {
 /// (the loop in `lib.rs` is desktop-gated so the app doesn't drain the battery ticking every
 /// 5s). Called on launch and whenever the app returns to the foreground: pull other devices'
 /// changes, then push local edits if the dirty queue is non-empty. A no-op when signed out.
+///
+/// A brief failure is retried here because mobile has no loop to do it: either a retry
+/// succeeds, or the failures persist long enough to be shown.
 #[tauri::command]
 pub async fn sync_foreground(state: State<'_, Arc<CloudSyncState>>) -> Result<()> {
-    state.run_foreground_pass().await
+    const RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(5);
+    loop {
+        let result = state.run_foreground_pass().await;
+        let transient = matches!(&result, Err(e) if e.is_transient());
+        if !transient || !state.is_retrying_quietly().await {
+            return result;
+        }
+        tokio::time::sleep(RETRY_DELAY).await;
+    }
 }
 
 /// Schedule opportunistic background sync (iOS BGTaskScheduler / Android WorkManager). Called by
