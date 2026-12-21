@@ -1,6 +1,7 @@
 use crate::error::{CrateError, Result};
 
 use super::metadata::{self, build_client, YT_CONSENT_COOKIE};
+use super::soundcloud_media::{parse_soundcloud_expiry, playable_transcodings};
 
 #[derive(Debug, Clone)]
 pub struct StreamInfo {
@@ -73,7 +74,8 @@ pub async fn extract_bandcamp_streams(url: &str) -> Result<Vec<StreamInfo>> {
 
 /// Extract stream URLs from a SoundCloud release page.
 ///
-/// Returns `(streams, client_id)` so the caller can cache the client_id.
+/// Returns `(streams, client_id)` so the caller can cache the client_id. `streams` is empty when
+/// SoundCloud only offers formats the app can't play (DRM-protected or snippets).
 pub async fn extract_soundcloud_streams(
     url: &str,
     cached_client_id: Option<String>,
@@ -88,7 +90,7 @@ pub async fn extract_soundcloud_streams(
         .await
         .map_err(|e| CrateError::Discovery(format!("Failed to read SoundCloud response: {e}")))?;
 
-    // Extract track data (progressive transcoding URLs + auth tokens) from hydration
+    // Extract track data (transcoding URLs + auth tokens) from hydration
     let track_data = extract_sc_track_data(&html)?;
     if track_data.is_empty() {
         return Err(CrateError::Discovery(
@@ -254,15 +256,15 @@ fn parse_bandcamp_expiry(stream_url: &str) -> String {
 /// Track data extracted from SoundCloud's `__sc_hydration`.
 struct ScTrackData {
     position: i32,
-    /// Progressive transcoding URL from `media.transcodings`.
-    progressive_url: Option<String>,
+    /// Playable transcoding URLs, best first; `None` when the page doesn't list any formats.
+    transcodings: Option<Vec<String>>,
     /// Per-track JWT for stream access.
     track_authorization: Option<String>,
 }
 
 /// Extract SoundCloud track data from `__sc_hydration`.
 ///
-/// Parses progressive transcoding URLs and `track_authorization` JWTs
+/// Parses playable transcoding URLs and `track_authorization` JWTs
 /// from both single-track ("sound") and playlist ("playlist") pages.
 fn extract_sc_track_data(html: &str) -> Result<Vec<ScTrackData>> {
     let marker = "window.__sc_hydration = ";
@@ -299,7 +301,7 @@ fn extract_sc_track_data(html: &str) -> Result<Vec<ScTrackData>> {
                     t.get("id")?.as_i64()?;
                     Some(ScTrackData {
                         position: (idx + 1) as i32,
-                        progressive_url: extract_progressive_url(t),
+                        transcodings: playable_transcodings(t),
                         track_authorization: t
                             .get("track_authorization")
                             .and_then(|v| v.as_str())
@@ -324,7 +326,7 @@ fn extract_sc_track_data(html: &str) -> Result<Vec<ScTrackData>> {
         if sound_data.get("id").and_then(|i| i.as_i64()).is_some() {
             return Ok(vec![ScTrackData {
                 position: 1,
-                progressive_url: extract_progressive_url(sound_data),
+                transcodings: playable_transcodings(sound_data),
                 track_authorization: sound_data
                     .get("track_authorization")
                     .and_then(|v| v.as_str())
@@ -336,83 +338,11 @@ fn extract_sc_track_data(html: &str) -> Result<Vec<ScTrackData>> {
     Ok(vec![])
 }
 
-/// Find the progressive MP3 transcoding URL from a track's `media.transcodings` array.
-fn extract_progressive_url(track: &serde_json::Value) -> Option<String> {
-    let transcodings = track
-        .get("media")
-        .and_then(|m| m.get("transcodings"))
-        .and_then(|t| t.as_array())?;
-
-    transcodings
-        .iter()
-        .find(|t| {
-            let format = t.get("format");
-            let protocol = format
-                .and_then(|f| f.get("protocol"))
-                .and_then(|p| p.as_str());
-            let mime = format
-                .and_then(|f| f.get("mime_type"))
-                .and_then(|m| m.as_str());
-            protocol == Some("progressive") && mime.is_some_and(|m| m.starts_with("audio/mpeg"))
-        })
-        .and_then(|t| t.get("url"))
-        .and_then(|u| u.as_str())
-        .map(|s| s.to_string())
-}
-
-/// Parse the expiry timestamp from a SoundCloud/CloudFront stream URL's `Policy` parameter.
-/// CloudFront signed URLs contain a base64-encoded JSON policy with the expiry epoch time.
-/// Falls back to now + 1 hour if parsing fails.
-fn parse_soundcloud_expiry(stream_url: &str) -> String {
-    use base64::Engine;
-
-    let result = (|| -> Option<String> {
-        // Extract the Policy query parameter
-        let policy_encoded = stream_url
-            .split('?')
-            .nth(1)?
-            .split('&')
-            .find(|p| p.starts_with("Policy="))?
-            .strip_prefix("Policy=")?;
-
-        // CloudFront uses URL-safe base64 with custom replacements: - → +, _ → /, ~ → =
-        let standard_b64: String = policy_encoded
-            .chars()
-            .map(|c| match c {
-                '-' => '+',
-                '_' => '/',
-                '~' => '=',
-                other => other,
-            })
-            .collect();
-
-        let decoded = base64::engine::general_purpose::STANDARD
-            .decode(&standard_b64)
-            .ok()?;
-        let policy_json: serde_json::Value = serde_json::from_slice(&decoded).ok()?;
-
-        let epoch = policy_json
-            .get("Statement")?
-            .as_array()?
-            .first()?
-            .get("Condition")?
-            .get("DateLessThan")?
-            .get("AWS:EpochTime")?
-            .as_i64()?;
-
-        // Subtract 60s safety buffer
-        let expires_at = epoch - 60;
-        let dt = chrono::DateTime::from_timestamp(expires_at, 0)?;
-        Some(dt.to_rfc3339())
-    })();
-
-    result.unwrap_or_else(|| {
-        log::warn!("Failed to parse CloudFront Policy expiry, falling back to 1 hour");
-        (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339()
-    })
-}
-
-/// Resolve stream URLs by fetching each track's progressive transcoding endpoint.
+/// Resolve stream URLs by asking SoundCloud to sign each track's best playable transcoding.
+///
+/// An empty result means SoundCloud lists formats but none the app can play, so the tracks have no
+/// preview. Having playable formats and resolving none of them is an error instead: that is a
+/// fault, and reporting it as "no preview" would grey the tracks out.
 async fn resolve_sc_streams(
     client: &reqwest::Client,
     tracks: &[ScTrackData],
@@ -421,61 +351,81 @@ async fn resolve_sc_streams(
     let mut streams = Vec::new();
 
     for track in tracks {
-        let progressive_url = match &track.progressive_url {
-            Some(url) => url,
-            None => {
-                log::warn!(
-                    "No progressive transcoding for SC track at position {}",
-                    track.position
-                );
-                continue;
-            }
-        };
-
-        let track_auth = track.track_authorization.as_deref().unwrap_or_default();
-        let api_url =
-            format!("{progressive_url}?client_id={client_id}&track_authorization={track_auth}");
-
-        let resp = client
-            .get(&api_url)
-            .send()
-            .await
-            .map_err(|e| CrateError::Discovery(format!("Failed to resolve SC stream: {e}")))?;
-
-        let status = resp.status();
-        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-            return Err(CrateError::Discovery(format!(
-                "SoundCloud API returned {status}"
-            )));
+        let position = track.position;
+        let transcodings = track.transcodings.as_deref().unwrap_or_default();
+        if transcodings.is_empty() {
+            log::info!("No playable SoundCloud format for track at position {position}");
+            continue;
         }
 
-        let data: serde_json::Value = resp.json().await.map_err(|e| {
-            CrateError::Discovery(format!("Failed to parse SC stream response: {e}"))
-        })?;
-
-        if let Some(url) = data.get("url").and_then(|u| u.as_str()) {
-            let expires_at = parse_soundcloud_expiry(url);
-            streams.push(StreamInfo {
-                track_position: track.position,
-                stream_url: url.to_string(),
-                expires_at,
-                proxy_ua: None,
-            });
-        } else {
-            log::warn!(
-                "SC transcoding response missing 'url' field for position {}",
-                track.position
-            );
+        let track_auth = track.track_authorization.as_deref().unwrap_or_default();
+        for transcoding_url in transcodings {
+            match sign_sc_transcoding(client, transcoding_url, client_id, track_auth).await? {
+                Some(stream_url) => {
+                    streams.push(StreamInfo {
+                        track_position: position,
+                        expires_at: parse_soundcloud_expiry(&stream_url),
+                        stream_url,
+                        proxy_ua: None,
+                    });
+                    break;
+                }
+                None => log::warn!("SoundCloud has no stream at {transcoding_url}"),
+            }
         }
     }
 
-    if streams.is_empty() {
+    if streams.is_empty() && !has_no_playable_formats(tracks) {
         return Err(CrateError::Discovery(
             "No streamable tracks found on SoundCloud".to_string(),
         ));
     }
 
     Ok(streams)
+}
+
+/// Whether the page lists formats and not one of them is playable.
+fn has_no_playable_formats(tracks: &[ScTrackData]) -> bool {
+    let mut listed = tracks
+        .iter()
+        .filter_map(|t| t.transcodings.as_ref())
+        .peekable();
+    listed.peek().is_some() && listed.all(|formats| formats.is_empty())
+}
+
+/// Exchange a transcoding URL for a signed stream URL; `None` when SoundCloud lists the
+/// transcoding but doesn't serve it.
+async fn sign_sc_transcoding(
+    client: &reqwest::Client,
+    transcoding_url: &str,
+    client_id: &str,
+    track_authorization: &str,
+) -> Result<Option<String>> {
+    let resp = client
+        .get(transcoding_url)
+        .query(&[
+            ("client_id", client_id),
+            ("track_authorization", track_authorization),
+        ])
+        .send()
+        .await
+        .map_err(|e| CrateError::Discovery(format!("Failed to resolve SC stream: {e}")))?;
+
+    let status = resp.status();
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    if !status.is_success() {
+        return Err(CrateError::Discovery(format!(
+            "SoundCloud API returned {status}"
+        )));
+    }
+
+    let data: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| CrateError::Discovery(format!("Failed to parse SC stream response: {e}")))?;
+    Ok(data.get("url").and_then(|u| u.as_str()).map(String::from))
 }
 
 // =============================================================================
@@ -803,4 +753,40 @@ fn parse_youtube_expiry(stream_url: &str) -> String {
 
     // Fallback: 5 hours from now
     (chrono::Utc::now() + chrono::Duration::hours(5)).to_rfc3339()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(transcodings: Option<Vec<&str>>) -> ScTrackData {
+        ScTrackData {
+            position: 1,
+            transcodings: transcodings.map(|urls| urls.into_iter().map(String::from).collect()),
+            track_authorization: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn soundcloud_tracks_without_playable_formats_have_no_streams() {
+        let tracks = [track(Some(vec![])), track(None)];
+        let streams = resolve_sc_streams(&reqwest::Client::new(), &tracks, "cid")
+            .await
+            .unwrap();
+        assert!(streams.is_empty());
+    }
+
+    #[tokio::test]
+    async fn soundcloud_page_without_formats_is_an_error() {
+        let result = resolve_sc_streams(&reqwest::Client::new(), &[track(None)], "cid").await;
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn soundcloud_playable_tracks_are_not_written_off() {
+        assert!(!has_no_playable_formats(&[
+            track(Some(vec![])),
+            track(Some(vec!["https://api-v2.soundcloud.com/media/hls"])),
+        ]));
+    }
 }

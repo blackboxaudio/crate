@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Fixed the mobile keyboard staying open over a release (or any other screen) opened from search results, and made the keyboard's Search key dismiss it
 - Fixed YouTube and Discogs previews failing with "Failed to load preview stream" when YouTube refuses the stream it handed out: the app now confirms a stream is playable and switches to a different source client when it isn't
 - Fixed cloud sync showing "Offline" after a single failed request, such as the first one after waking from sleep: brief failures now retry quietly, server and connection problems show as errors instead of offline, and sync recovers by itself after launching without a connection
+- Fixed SoundCloud previews failing for nearly every track after SoundCloud stopped offering plain MP3 streams: previews now play from its AAC streams, and tracks only offered in protected or snippet form are greyed out as having no preview
+- Fixed queued previews failing on iOS when a track's stream link expired before its turn came: the link is now renewed when the track starts
 
 ## [0.3.1] - 2026-11-09
 

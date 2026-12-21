@@ -23,9 +23,9 @@ export interface NativeTrack {
 	artworkUrl: string | null
 	/**
 	 * Explicit container MIME type, or null to let AVFoundation infer it. The proxy URL is
-	 * extensionless, and AVPlayer can't infer YouTube/Discogs' `audio/mp4` from it (it fails to load
-	 * silently), so those sources pass `'audio/mp4'`; Bandcamp/SoundCloud (`audio/mpeg`) are
-	 * unambiguous and pass null.
+	 * extensionless, and AVPlayer can't infer `audio/mp4` from it (it fails to load silently), so
+	 * YouTube, Discogs and most SoundCloud tracks pass `'audio/mp4'`; `audio/mpeg` (Bandcamp, other
+	 * SoundCloud tracks) is unambiguous and passes null.
 	 */
 	mimeType: string | null
 	/**

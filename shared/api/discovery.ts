@@ -91,7 +91,8 @@ export async function refreshMetadata(id: string): Promise<DiscoveryRelease> {
 /**
  * Resolved playback endpoint for one track: the localhost proxy URL, or — iOS with the
  * audio fully cached on disk — a direct `file://` URL plus the cached file's MIME type
- * (cache files are extensionless, so AVPlayer needs the type out-of-band).
+ * (cache files are extensionless, so AVPlayer needs the type out-of-band). SoundCloud proxy
+ * URLs carry a MIME type too when the track is served as MP4, since that varies by track.
  */
 export interface PreviewStream {
 	url: string

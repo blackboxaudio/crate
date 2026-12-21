@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::error::{CrateError, Result};
+use crate::services::discovery::{hls, CachedStream};
 use crate::services::DiscoveryService;
 
 use tauri::{Emitter, Manager};
@@ -14,7 +15,7 @@ use tauri::{Emitter, Manager};
 const CHUNK_SIZE: u64 = 4_194_304;
 
 /// Maximum total download size to prevent runaway downloads (~50 MB).
-const MAX_TOTAL_SIZE: u64 = 52_428_800;
+pub(crate) const MAX_TOTAL_SIZE: u64 = 52_428_800;
 
 /// Shared state threaded into every axum proxy request handler.
 ///
@@ -157,21 +158,10 @@ async fn proxy_http_handler_inner(
         if let Some(existing_rx) = downloads.get(&cache_key) {
             existing_rx.clone()
         } else {
-            let discovery = state.app_handle.state::<DiscoveryService>();
-            let cached_stream = discovery
-                .get_cached_stream(release_id, track_position)?
-                .ok_or_else(|| {
-                    CrateError::Discovery("No cached stream for proxy request".into())
-                })?;
-
-            // Use proxy_ua if set (YouTube/Discogs), empty string otherwise (Bandcamp/SoundCloud)
-            let proxy_ua = cached_stream.proxy_ua.unwrap_or_default();
-
             let (tx, rx) = tokio::sync::watch::channel(None);
             downloads.insert(cache_key.clone(), rx.clone());
 
             let state_clone = state.clone();
-            let url = cached_stream.stream_url.clone();
             let key = cache_key.clone();
             let rid = release_id.to_string();
             let tp = track_position;
@@ -180,7 +170,13 @@ async fn proxy_http_handler_inner(
                 let discovery = state_clone.app_handle.state::<DiscoveryService>();
                 let file_path = discovery.audio_cache_path(&rid, tp);
                 let client = &state_clone.client;
-                let result = download_stream_to_disk(client, &url, &proxy_ua, &file_path).await;
+                let result = async {
+                    let stream = current_stream(&state_clone.app_handle, &rid, tp).await?;
+                    // Set for YouTube/Discogs, empty for Bandcamp/SoundCloud.
+                    let proxy_ua = stream.proxy_ua.unwrap_or_default();
+                    download_stream_to_disk(client, &stream.stream_url, &proxy_ua, &file_path).await
+                }
+                .await;
                 let success = match result {
                     Ok((content_type, size)) => {
                         if let Err(e) =
@@ -255,9 +251,42 @@ async fn proxy_http_handler_inner(
     .await
 }
 
+/// The stream behind a proxy URL, resolved again when its cached URL has expired.
+///
+/// Players hold on to proxy URLs for longer than some sources' URLs last: the iOS engine gets
+/// upcoming tracks well ahead of playing them, with no frontend awake to resolve them again, and
+/// SoundCloud signs a playlist for little more than the track's own length.
+async fn current_stream(
+    app: &tauri::AppHandle,
+    release_id: &str,
+    track_position: i32,
+) -> Result<CachedStream> {
+    let discovery = app.state::<DiscoveryService>();
+    if let Some(cached) = discovery.get_cached_stream(release_id, track_position)? {
+        return Ok(cached);
+    }
+
+    log::info!("Stream URL for {release_id}/{track_position} is missing or expired, resolving");
+    crate::commands::discovery::fetch_preview_stream(
+        release_id.to_string(),
+        track_position,
+        None,
+        app.clone(),
+        app.state(),
+        app.state(),
+        app.state(),
+    )
+    .await?;
+    discovery
+        .get_cached_stream(release_id, track_position)?
+        .ok_or_else(|| CrateError::Discovery("No cached stream for proxy request".into()))
+}
+
 /// Download an audio stream in sequential chunks, appending each chunk to
 /// `{dest}.part` and renaming to `dest` on completion. Peak memory is one ~4 MB chunk,
 /// never the whole file. Returns `(content_type, size_on_disk)`.
+///
+/// An HLS playlist URL (SoundCloud) is downloaded segment by segment into one file instead.
 ///
 /// Without n-param transformation, YouTube CDN throttles downloads to ~1 MB per video.
 /// With transformation, full downloads are possible. Browser-compatible clients
@@ -281,8 +310,17 @@ pub(crate) async fn download_stream_to_disk(
     let mut written: u64 = 0;
     let mut content_type = String::from("audio/mp4");
     let mut total_size: Option<u64> = None;
+    let mut full = true;
 
     let result: Result<()> = async {
+        if hls::is_playlist_url(stream_url) {
+            let download = hls::download(client, stream_url, &mut file, MAX_TOTAL_SIZE).await?;
+            written = download.written;
+            full = download.complete;
+            content_type = hls::CONTENT_TYPE.to_string();
+            return Ok(());
+        }
+
         loop {
             let offset = written;
 
@@ -347,6 +385,7 @@ pub(crate) async fn download_stream_to_disk(
             file.write_all(&chunk_bytes)?;
             written += chunk_bytes.len() as u64;
         }
+        full = total_size.is_none_or(|total| written >= total);
         Ok(())
     }
     .await;
@@ -371,7 +410,6 @@ pub(crate) async fn download_stream_to_disk(
     crate::services::discovery::fmp4::neutralize_for_avfoundation(&part_path, &content_type);
     std::fs::rename(&part_path, dest)?;
 
-    let full = total_size.is_none_or(|total| written >= total);
     log::info!(
         "Stream download {}: {written} bytes cached, content-type: {content_type}",
         if full { "complete" } else { "partial" },
