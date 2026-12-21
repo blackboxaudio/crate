@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - Fixed the mobile keyboard staying open over a release (or any other screen) opened from search results, and made the keyboard's Search key dismiss it
+- Fixed YouTube and Discogs previews failing with "Failed to load preview stream" when YouTube refuses the stream it handed out: the app now confirms a stream is playable and switches to a different source client when it isn't
 
 ## [0.3.1] - 2026-11-09
 

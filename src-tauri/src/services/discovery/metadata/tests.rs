@@ -438,6 +438,17 @@ fn test_extract_query_param() {
 }
 
 #[test]
+fn test_cdn_check_offset() {
+    use crate::services::discovery::streams::cdn_check_offset;
+
+    let url = |clen: &str| format!("https://cdn.example/videoplayback?itag=140{clen}&dur=1");
+    assert_eq!(cdn_check_offset(&url("&clen=5306544")), 5_306_543);
+    assert_eq!(cdn_check_offset(&url("&clen=788423")), 788_422);
+    assert_eq!(cdn_check_offset(&url("&clen=0")), 0);
+    assert_eq!(cdn_check_offset(&url("")), 0);
+}
+
+#[test]
 fn test_parse_yt_initial_data() {
     let html = r#"<script>var ytInitialData = {"key": "value", "nested": {"a": 1}};</script>"#;
     let data = parse_yt_initial_data(html).expect("should parse");
