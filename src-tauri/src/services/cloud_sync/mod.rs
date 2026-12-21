@@ -18,6 +18,7 @@
 pub mod auth;
 pub mod backend;
 pub mod config;
+mod health;
 pub mod hlc;
 pub mod pipeline;
 pub mod resolution;

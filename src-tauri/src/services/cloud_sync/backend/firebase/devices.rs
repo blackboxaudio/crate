@@ -110,7 +110,7 @@ impl DeviceRegistry for FirebaseDevices {
         let doc: Value = resp
             .json()
             .await
-            .map_err(|e| CrateError::CloudSync(format!("device get decode: {e}")))?;
+            .map_err(|e| rest::body_error("device get body", e))?;
         Ok(Some(parse_device(&doc)?))
     }
 

@@ -76,7 +76,7 @@ impl ManifestStore for FirebaseManifest {
         let doc: Value = resp
             .json()
             .await
-            .map_err(|e| CrateError::CloudSync(format!("manifest read decode: {e}")))?;
+            .map_err(|e| rest::body_error("manifest read body", e))?;
         let manifest: Manifest = rest::parse_json_field(&doc)?;
         let etag = rest::update_time(&doc)
             .map(ManifestEtag::token)
@@ -140,15 +140,17 @@ impl ManifestStore for FirebaseManifest {
             if is_conflict(status, &text) {
                 return Err(CrateError::CloudSyncConflict);
             }
-            return Err(CrateError::CloudSync(format!(
-                "manifest commit HTTP {status}: {text}"
-            )));
+            return Err(CrateError::CloudSyncHttp {
+                context: "manifest commit".into(),
+                status: status.as_u16(),
+                code: rest::sanitize_error_code(&text),
+            });
         }
 
         let body: Value = resp
             .json()
             .await
-            .map_err(|e| CrateError::CloudSync(format!("manifest commit decode: {e}")))?;
+            .map_err(|e| rest::body_error("manifest commit body", e))?;
         // writeResults[0] is the manifest write; its updateTime is the new CAS token.
         let new_time = body
             .get("writeResults")

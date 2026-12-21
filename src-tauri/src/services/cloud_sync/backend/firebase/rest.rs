@@ -46,8 +46,8 @@ pub(crate) fn update_time(doc: &Value) -> Option<String> {
 }
 
 /// Map a non-success Firestore/Storage HTTP response to a `CrateError::CloudSyncHttp`.
-/// Transience is decided by status via `CrateError::is_transient` (429/5xx → the runtime
-/// shows `Offline` and retries; anything else is a hard error). (CAS-conflict detection
+/// Transience is decided by status via `CrateError::is_transient` (408/429/5xx → the runtime
+/// retries before showing an error; anything else is a hard error). (CAS-conflict detection
 /// is done explicitly at the manifest commit site; blob 404 → `CloudSyncBlobNotFound` at
 /// the blob site.)
 pub(crate) async fn http_error(context: &str, resp: reqwest::Response) -> CrateError {
@@ -102,9 +102,141 @@ pub(crate) fn sanitize_error_code(body: &str) -> String {
     out
 }
 
+/// An error followed by its causes. reqwest's own `Display` is just "error sending request";
+/// whether that was DNS, TLS, a timeout or a dead connection is only in the source chain.
+fn error_chain(e: &dyn std::error::Error) -> String {
+    let mut out = e.to_string();
+    let mut source = e.source();
+    while let Some(cause) = source {
+        let text = cause.to_string();
+        if !out.ends_with(&text) {
+            out.push_str(": ");
+            out.push_str(&text);
+        }
+        source = cause.source();
+    }
+    out
+}
+
+/// Map a `reqwest` transport error (from `.send().await`) to a `CrateError`: never connected →
+/// `CloudSyncNetwork`, cut off or timed out after connecting → `CloudSyncInterrupted`,
+/// anything else a hard `CloudSync`. Use at every `.send().await` site.
+///
+/// The URL is stripped first: the Firebase auth endpoints carry the Web API key as a
+/// `?key=…` query param, and reqwest's `Display` embeds the failing URL — so an
+/// unsanitized error would leak that key into logs, IPC, and `last_error` (shown in the
+/// UI). `without_url` preserves the error kind, so the transient-vs-hard split still holds.
+pub(crate) fn send_error(context: &str, e: reqwest::Error) -> CrateError {
+    let e = e.without_url();
+    let msg = format!("{context}: {}", error_chain(&e));
+    if e.is_connect() {
+        CrateError::CloudSyncNetwork(msg)
+    } else if e.is_timeout() || e.is_request() {
+        CrateError::CloudSyncInterrupted(msg)
+    } else {
+        CrateError::CloudSync(msg)
+    }
+}
+
+/// Map a failure to read a response body. reqwest reports a dropped connection and invalid
+/// JSON alike as "error decoding response body"; only the latter is a hard error.
+pub(crate) fn body_error(context: &str, e: reqwest::Error) -> CrateError {
+    let e = e.without_url();
+    let msg = format!("{context}: {}", error_chain(&e));
+    let source = std::error::Error::source(&e);
+    let invalid_json = source.is_some_and(|s| s.is::<serde_json::Error>());
+    if invalid_json {
+        CrateError::CloudSync(msg)
+    } else {
+        CrateError::CloudSyncInterrupted(msg)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::sanitize_error_code;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::{body_error, sanitize_error_code, send_error};
+    use crate::error::CrateError;
+
+    fn client() -> reqwest::Client {
+        reqwest::Client::builder().no_proxy().build().unwrap()
+    }
+
+    /// A one-shot server that reads the request, writes `response`, then hangs up. The URL
+    /// carries a fake key so tests can check it never reaches the message.
+    async fn serve(response: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock.write_all(response.as_bytes()).await;
+        });
+        format!("http://{addr}/?key=SECRET123")
+    }
+
+    #[tokio::test]
+    async fn failing_to_connect_is_a_network_error_with_its_cause() {
+        // Bind then drop, so the port is known to refuse connections.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let e = client()
+            .get(format!("http://{addr}/?key=SECRET123"))
+            .send()
+            .await
+            .unwrap_err();
+        let e = send_error("device get request", e);
+        assert!(matches!(e, CrateError::CloudSyncNetwork(_)), "{e:?}");
+        let msg = e.to_string();
+        assert!(!msg.contains("SECRET123"), "{msg}");
+        assert!(
+            msg.len() > "Cloud sync network error: device get request: error sending request".len(),
+            "cause missing: {msg}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_connection_closed_before_the_response_is_interrupted() {
+        let url = serve("").await;
+        let e = client().get(url).send().await.unwrap_err();
+        let e = send_error("device get request", e);
+        assert!(matches!(e, CrateError::CloudSyncInterrupted(_)), "{e:?}");
+        assert!(!e.to_string().contains("SECRET123"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn a_body_cut_short_is_interrupted_but_bad_json_is_hard() {
+        let url = serve("HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n{\"a\":").await;
+        let resp = client().get(url).send().await.unwrap();
+        let e = resp.json::<serde_json::Value>().await.unwrap_err();
+        let e = body_error("manifest read body", e);
+        assert!(matches!(e, CrateError::CloudSyncInterrupted(_)), "{e:?}");
+
+        let url = serve("HTTP/1.1 200 OK\r\ncontent-length: 6\r\n\r\n<html>").await;
+        let resp = client().get(url).send().await.unwrap();
+        let e = resp.json::<serde_json::Value>().await.unwrap_err();
+        let e = body_error("manifest read body", e);
+        assert!(matches!(e, CrateError::CloudSync(_)), "{e:?}");
+    }
+
+    #[test]
+    fn only_temporary_http_statuses_are_transient() {
+        let http = |status| CrateError::CloudSyncHttp {
+            context: "x".into(),
+            status,
+            code: String::new(),
+        };
+        for status in [408, 429, 500, 503] {
+            assert!(http(status).is_transient(), "{status}");
+        }
+        for status in [400, 401, 403, 404, 413] {
+            assert!(!http(status).is_transient(), "{status}");
+        }
+    }
 
     #[test]
     fn prefers_firestore_status_token() {
@@ -134,24 +266,5 @@ mod tests {
         let body = "y".repeat(500);
         let out = sanitize_error_code(&body);
         assert!(out.chars().count() <= 121); // 120 + ellipsis
-    }
-}
-
-/// Map a `reqwest` transport error (from `.send().await`) to a `CrateError`. A connect/
-/// timeout/request failure means no usable response came back → transient
-/// `CloudSyncNetwork`; anything else falls back to a generic `CloudSync`. Use at every
-/// `.send().await` site so a dropped connection surfaces as `Offline`, not `Error`.
-///
-/// The URL is stripped first: the Firebase auth endpoints carry the Web API key as a
-/// `?key=…` query param, and reqwest's `Display` embeds the failing URL — so an
-/// unsanitized error would leak that key into logs, IPC, and `last_error` (shown in the
-/// UI). `without_url` preserves the error kind, so the transient-vs-hard split still holds.
-pub(crate) fn send_error(context: &str, e: reqwest::Error) -> CrateError {
-    let e = e.without_url();
-    let msg = format!("{context}: {e}");
-    if e.is_connect() || e.is_timeout() || e.is_request() {
-        CrateError::CloudSyncNetwork(msg)
-    } else {
-        CrateError::CloudSync(msg)
     }
 }

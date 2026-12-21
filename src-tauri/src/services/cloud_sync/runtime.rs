@@ -20,6 +20,7 @@ use super::auth;
 use super::backend::types::{AuthSession, DeviceRecord};
 use super::backend::CloudBackend;
 use super::config::CloudConfig;
+use super::health::{SyncHealth, SyncOp};
 use super::pipeline::merge::OverrideEvent;
 use super::pipeline::{buckets, gc, pull, push};
 use super::synclog::SyncLog;
@@ -36,20 +37,17 @@ pub enum SyncPhase {
     Idle,
     /// A push is currently running.
     Syncing,
-    /// A transient connectivity failure: sync is paused and will retry automatically.
-    /// Distinct from `Error` so a dropped network doesn't read as a hard failure.
+    /// The backend can't be reached, and hasn't been for a while (see [`SyncHealth`]). Sync
+    /// retries automatically.
     Offline,
     /// The last operation failed (see `last_error`).
     Error,
 }
 
-/// Which phase a failed sync op should surface: a transient connectivity error becomes
-/// `Offline` (paused + auto-retry), anything else a hard `Error`.
-fn phase_for_error(e: &CrateError) -> SyncPhase {
-    if e.is_transient() {
-        SyncPhase::Offline
-    } else {
-        SyncPhase::Error
+impl SyncPhase {
+    /// Whether an account is signed in, even if its session hasn't been refreshed yet.
+    pub fn is_signed_in(self) -> bool {
+        !matches!(self, SyncPhase::Disabled | SyncPhase::SignedOut)
     }
 }
 
@@ -59,7 +57,7 @@ fn phase_for_error(e: &CrateError) -> SyncPhase {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SyncErrorKind {
-    /// Transport-level connectivity failure (connect/timeout/DNS).
+    /// The backend couldn't be reached, or the connection broke off.
     Network,
     /// The session is invalid — the user needs to sign in again.
     Auth,
@@ -100,13 +98,16 @@ fn is_unauthorized(r: &Result<()>) -> bool {
     matches!(r, Err(CrateError::CloudSyncHttp { status: 401, .. }))
 }
 
-fn classify_error(e: &CrateError) -> SyncErrorKind {
+pub(super) fn classify_error(e: &CrateError) -> SyncErrorKind {
     match e {
-        CrateError::CloudSyncNetwork(_) => SyncErrorKind::Network,
+        CrateError::CloudSyncNetwork(_) | CrateError::CloudSyncInterrupted(_) => {
+            SyncErrorKind::Network
+        }
         CrateError::CloudSyncAuth(_) => SyncErrorKind::Auth,
         CrateError::CloudSyncHttp { status, code, .. } => match status {
             401 => SyncErrorKind::Auth,
             403 => SyncErrorKind::Permission,
+            408 => SyncErrorKind::Server,
             413 => SyncErrorKind::TooLarge,
             429 => SyncErrorKind::Quota,
             _ if *status >= 500 => SyncErrorKind::Server,
@@ -197,6 +198,8 @@ pub struct CloudSyncState {
     app_handle: AppHandle,
     session: RwLock<Option<AuthSession>>,
     status: RwLock<SyncStatus>,
+    /// Decides when a failure is shown. Lock `status` first when taking both.
+    health: tokio::sync::Mutex<SyncHealth>,
     /// Persistent rotating log of sync outcomes (see [`SyncLog`]).
     sync_log: SyncLog,
     /// Serializes sync operations (the poll loop's pull/push plus a manual "Sync now")
@@ -251,6 +254,7 @@ impl CloudSyncState {
             app_handle,
             session: RwLock::new(None),
             status: RwLock::new(status),
+            health: tokio::sync::Mutex::new(SyncHealth::default()),
             sync_log: SyncLog::new(app_data_dir),
             sync_lock: tokio::sync::Mutex::new(()),
             override_buffer: RwLock::new(VecDeque::new()),
@@ -264,9 +268,15 @@ impl CloudSyncState {
         self.backend.is_some() && self.config.is_some()
     }
 
-    /// Whether a live session is loaded in memory.
+    /// Whether an account is signed in. Deliberately not "a session is in memory": after an
+    /// offline launch there is none yet, and the next sync has to run to obtain it.
     pub async fn is_signed_in(&self) -> bool {
-        self.session.read().await.is_some()
+        self.status.read().await.phase.is_signed_in()
+    }
+
+    /// Whether sync is failing but the failure isn't shown yet, so a retry is due soon.
+    pub async fn is_retrying_quietly(&self) -> bool {
+        self.health.lock().await.retrying_quietly()
     }
 
     /// A snapshot of the current status.
@@ -298,36 +308,35 @@ impl CloudSyncState {
         )
     }
 
-    /// Restore a persisted session at startup (no-op if signed out / unconfigured).
+    /// Restore a persisted session at startup (no-op if signed out / unconfigured). The account
+    /// shows as signed in before the token refresh, so launching offline leaves sync retrying
+    /// instead of looking signed out.
     pub async fn restore_session(&self) {
         let Some(backend) = self.backend.clone() else {
             return;
         };
+        let _sync = self.sync_lock.lock().await;
+        let has_token = match self.conn.lock() {
+            Ok(guard) => matches!(auth::token_store::load_refresh_token(&guard), Ok(Some(_))),
+            Err(_) => false,
+        };
+        if !has_token {
+            return;
+        }
+        let (email, display_name, photo_url) = auth::read_profile(&self.conn).unwrap_or_default();
+        {
+            let mut st = self.status.write().await;
+            st.phase = SyncPhase::Idle;
+            st.email = email;
+            st.display_name = display_name;
+            st.photo_url = photo_url;
+        }
         match auth::current_session(&backend, self.conn.clone()).await {
-            Ok(Some(session)) => {
-                {
-                    let mut st = self.status.write().await;
-                    st.phase = SyncPhase::Idle;
-                    st.email = session.email.clone();
-                    st.display_name = session.display_name.clone();
-                    st.photo_url = session.photo_url.clone();
-                }
-                *self.session.write().await = Some(session);
-            }
+            Ok(Some(session)) => *self.session.write().await = Some(session),
             Ok(None) => {}
             Err(e) => {
-                log::warn!("cloud_sync: session restore failed: {e}");
-                if e.is_transient() {
-                    if let Ok((email, display_name, photo_url)) = auth::read_profile(&self.conn) {
-                        let mut st = self.status.write().await;
-                        st.phase = SyncPhase::Offline;
-                        st.email = email;
-                        st.display_name = display_name;
-                        st.photo_url = photo_url;
-                        st.last_error = Some(e.to_string());
-                        st.last_error_kind = Some(classify_error(&e));
-                    }
-                }
+                self.set_error_status(SyncOp::Pull, SyncPhase::Idle, &e)
+                    .await
             }
         }
     }
@@ -510,6 +519,7 @@ impl CloudSyncState {
             st.photo_url = session.photo_url.clone();
             st.last_error = None;
             st.last_error_kind = None;
+            *self.health.lock().await = SyncHealth::default();
         }
 
         // Onboarding hint (return-only): does this account already have a vault?
@@ -552,17 +562,18 @@ impl CloudSyncState {
         st.photo_url = None;
         st.last_error = None;
         st.last_error_kind = None;
+        *self.health.lock().await = SyncHealth::default();
         Ok(())
     }
 
     /// Run a push now (manual "Sync now" or the debounce loop). Resolves a fresh
-    /// session, sets status, and reports a device heartbeat on success. A transient
-    /// connectivity failure surfaces as `Offline` (paused + auto-retry); a real failure
-    /// as `Error`.
+    /// session, sets status, and reports a device heartbeat on success. [`SyncHealth`]
+    /// decides whether a failure is shown.
     pub async fn run_push(&self) -> Result<()> {
         let backend = self.require_backend()?;
         let _sync = self.sync_lock.lock().await;
         let started = std::time::Instant::now();
+        let before = self.status.read().await.phase;
         let mut result = self.do_push(&backend).await;
         if is_unauthorized(&result) {
             // The token was rejected even though `ensure_fresh` considered it valid
@@ -575,11 +586,14 @@ impl CloudSyncState {
             result = self.do_push(&backend).await;
         }
         match &result {
-            Ok(()) => self.sync_log.append(&format!(
-                "push ok in {:.1}s",
-                started.elapsed().as_secs_f32()
-            )),
-            Err(e) => self.set_error_status("push", e).await,
+            Ok(()) => {
+                self.sync_log.append(&format!(
+                    "push ok in {:.1}s",
+                    started.elapsed().as_secs_f32()
+                ));
+                self.record_success(SyncOp::Push).await;
+            }
+            Err(e) => self.set_error_status(SyncOp::Push, before, e).await,
         }
         result
     }
@@ -625,12 +639,13 @@ impl CloudSyncState {
 
     /// Pull other devices' changes now (the poll loop). Resolves a fresh session and
     /// merges any remote-ahead buckets. A successful merge marks the status synced; a
-    /// no-op poll only clears a lingering `Offline` (connectivity returned) without
-    /// flickering the indicator. Transient failures surface as `Offline`, real ones as
-    /// `Error`. [`pull::pull`]'s etag gate keeps idle polls cheap.
+    /// no-op poll only clears a failure it disproves, without flickering the indicator.
+    /// [`SyncHealth`] decides whether a failure is shown. [`pull::pull`]'s etag gate keeps
+    /// idle polls cheap.
     pub async fn run_pull(&self) -> Result<()> {
         let backend = self.require_backend()?;
         let _sync = self.sync_lock.lock().await;
+        let before = self.status.read().await.phase;
         let mut result = self.do_pull(&backend).await;
         if is_unauthorized(&result) {
             self.sync_log
@@ -639,8 +654,8 @@ impl CloudSyncState {
             result = self.do_pull(&backend).await;
         }
         match &result {
-            Ok(()) => self.clear_offline_phase().await,
-            Err(e) => self.set_error_status("pull", e).await,
+            Ok(()) => self.record_success(SyncOp::Pull).await,
+            Err(e) => self.set_error_status(SyncOp::Pull, before, e).await,
         }
         result
     }
@@ -654,7 +669,7 @@ impl CloudSyncState {
             return Ok(());
         }
         self.run_pull().await?;
-        if self.dirty_quiescent(std::time::Duration::ZERO)? {
+        if self.push_due(std::time::Duration::ZERO).await? {
             self.run_push().await?;
         }
         Ok(())
@@ -816,6 +831,12 @@ impl CloudSyncState {
         Ok(devices)
     }
 
+    /// Whether to push now: local edits have been quiet for `quiescent`, or the last push failed
+    /// and is owed a retry.
+    pub async fn push_due(&self, quiescent: std::time::Duration) -> Result<bool> {
+        Ok(self.health.lock().await.push_owed() || self.dirty_quiescent(quiescent)?)
+    }
+
     /// True when the dirty queue is non-empty and has been quiet for `quiescent`
     /// (the debounce condition). Reads `sync_dirty_buckets.marked_at` (RFC 3339).
     pub fn dirty_quiescent(&self, quiescent: std::time::Duration) -> Result<bool> {
@@ -891,51 +912,52 @@ impl CloudSyncState {
 
     async fn set_phase(&self, phase: SyncPhase, error: Option<String>) {
         let mut st = self.status.write().await;
+        // Signing out doesn't wait for a running sync, which must not undo it.
+        if !st.phase.is_signed_in() {
+            return;
+        }
         st.phase = phase;
         if error.is_some() {
             st.last_error = error;
         }
     }
 
-    /// Record a failed sync op: phase (Offline vs Error), the sanitized error text, its
-    /// category for the UI, and a sync-log line for later diagnosis.
-    async fn set_error_status(&self, op: &str, e: &CrateError) {
-        let phase = phase_for_error(e);
-        let kind = classify_error(e);
+    /// Record a failed sync op: a sync-log line for later diagnosis, plus the status when
+    /// [`SyncHealth`] decides the failure should be shown.
+    async fn set_error_status(&self, op: SyncOp, before: SyncPhase, e: &CrateError) {
+        let shown = {
+            let mut st = self.status.write().await;
+            let mut health = self.health.lock().await;
+            health.failed(&mut st, op, before, e, std::time::SystemTime::now())
+        };
+        let op = op.as_str();
         self.sync_log.append(&format!(
-            "{op} failed kind={} phase={:?}: {e}",
-            kind.as_str(),
-            phase
+            "{op} failed kind={} phase={}: {e}",
+            classify_error(e).as_str(),
+            shown.map_or("Hidden".to_string(), |p| format!("{p:?}"))
         ));
         if e.is_transient() {
             log::debug!("cloud_sync: {op} failed (transient): {e}");
         } else {
             log::warn!("cloud_sync: {op} failed: {e}");
         }
-        let mut st = self.status.write().await;
-        st.phase = phase;
-        st.last_error = Some(e.to_string());
-        st.last_error_kind = Some(kind);
     }
 
     async fn mark_synced(&self) {
         let mut st = self.status.write().await;
+        if !st.phase.is_signed_in() {
+            return;
+        }
         st.phase = SyncPhase::Idle;
         st.last_error = None;
         st.last_error_kind = None;
         st.last_synced_at = Some(chrono::Utc::now().to_rfc3339());
     }
 
-    /// Recover from `Offline` once connectivity returns: flip `Offline` → `Idle` after a
-    /// successful round-trip that didn't itself merge anything. Leaves `Error` alone — a
-    /// successful pull doesn't prove a failing push will now succeed.
-    async fn clear_offline_phase(&self) {
+    /// Record a successful sync op, clearing the failure it disproves.
+    async fn record_success(&self, op: SyncOp) {
         let mut st = self.status.write().await;
-        if st.phase == SyncPhase::Offline {
-            st.phase = SyncPhase::Idle;
-            st.last_error = None;
-            st.last_error_kind = None;
-        }
+        self.health.lock().await.succeeded(&mut st, op);
     }
 
     /// Re-fetch the user's current profile from the backend (Firebase

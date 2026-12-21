@@ -11,7 +11,7 @@
 		detailTagId,
 		detailFollowSourceId,
 	} from '$lib/stores/mobileUI'
-	import { isOnline } from '$lib/stores/connectivity'
+	import { isOnline } from '$shared/stores/connectivity'
 	import { shellMiniPlayerInset } from '$lib/stores/insets'
 	import { sortedReleases } from '$shared/stores/discovery'
 	import Header from './Header.svelte'
