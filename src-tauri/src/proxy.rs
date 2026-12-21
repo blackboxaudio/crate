@@ -179,14 +179,9 @@ async fn proxy_http_handler_inner(
             tokio::spawn(async move {
                 let discovery = state_clone.app_handle.state::<DiscoveryService>();
                 let file_path = discovery.audio_cache_path(&rid, tp);
-                let success = match download_stream_to_disk(
-                    &state_clone,
-                    &url,
-                    &proxy_ua,
-                    &file_path,
-                )
-                .await
-                {
+                let client = &state_clone.client;
+                let result = download_stream_to_disk(client, &url, &proxy_ua, &file_path).await;
+                let success = match result {
                     Ok((content_type, size)) => {
                         if let Err(e) =
                             discovery.save_audio_cache_entry(&rid, tp, &content_type, size as i64)
@@ -267,8 +262,8 @@ async fn proxy_http_handler_inner(
 /// Without n-param transformation, YouTube CDN throttles downloads to ~1 MB per video.
 /// With transformation, full downloads are possible. Browser-compatible clients
 /// (WEB, WEB_EMBEDDED) don't go through the proxy at all.
-async fn download_stream_to_disk(
-    state: &ProxyServerState,
+pub(crate) async fn download_stream_to_disk(
+    client: &reqwest::Client,
     stream_url: &str,
     proxy_ua: &str,
     dest: &Path,
@@ -301,8 +296,7 @@ async fn download_stream_to_disk(
             }
 
             let range_end = offset + CHUNK_SIZE - 1;
-            let mut req = state
-                .client
+            let mut req = client
                 .get(stream_url)
                 .header("Range", format!("bytes={offset}-{range_end}"));
             if !proxy_ua.is_empty() {

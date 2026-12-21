@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - Discovery filters and sort are now remembered per device: the Liked / New / Purchased / Downloaded filters and the sort order on desktop and mobile, plus the tag filter on mobile, come back after a restart or when iOS reloads the app in the background, so the feed and preview playback pick up with the same filters (search still starts empty)
 
+### Fixed
+
+- Fixed YouTube and Discogs previews failing with "Failed to load preview stream" when YouTube refuses the stream it handed out: the app now confirms a stream is playable and switches to a different source client when it isn't
+
 ## [0.3.1] - 2026-11-09
 
 ### Added

@@ -22,12 +22,11 @@ const CLIENTS = [
 		context: { deviceMake: 'Apple', deviceModel: 'RealityDevice17,1', osName: 'visionOS', osVersion: '26.5.23O471' },
 	},
 	{
-		name: 'ANDROID_VR',
-		id: '28',
-		version: '1.65.10',
-		userAgent:
-			'com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
-		context: { deviceMake: 'Oculus', deviceModel: 'Quest 3', osName: 'Android', osVersion: '12L', androidSdkVersion: 32 },
+		name: 'IOS_PRODUCER',
+		id: '92',
+		version: '0.147.945',
+		userAgent: 'com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)',
+		context: { deviceMake: 'Apple', deviceModel: 'iPhone16,2', osName: 'iPhone', osVersion: '18.3.2.22D82' },
 	},
 ]
 const DEFAULT_VIDEOS = ['dQw4w9WgXcQ', '7FwDP17XPlk', 'hTWKbfoikeg']
@@ -93,14 +92,18 @@ async function player(videoId, client, visitorData) {
 	return res.json()
 }
 
+// Same 4 MB first chunk as proxy.rs. Anything up to 1 MB proves nothing: the CDN serves that much
+// even for streams it refuses to serve in full.
 async function cdnRange(url, userAgent) {
 	const t0 = Date.now()
-	const res = await fetch(url, { headers: { Range: 'bytes=0-1048575', 'User-Agent': userAgent } })
+	const res = await fetch(url, { headers: { Range: 'bytes=0-4194303', 'User-Agent': userAgent } })
 	const bytes = (await res.arrayBuffer()).byteLength
-	return `${res.status} ${res.headers.get('content-type')} ${(bytes / 1024).toFixed(0)}KB in ${Date.now() - t0}ms`
+	const summary = `${res.status} ${res.headers.get('content-type')} ${(bytes / 1024).toFixed(0)}KB in ${Date.now() - t0}ms`
+	return { ok: res.ok, summary }
 }
 
 async function probeVideo(videoId, visitorData) {
+	let botChecked = false
 	for (const client of CLIENTS) {
 		const p = await player(videoId, client, visitorData)
 		if (p.httpError) {
@@ -118,12 +121,13 @@ async function probeVideo(videoId, visitorData) {
 		)
 		if (status === 'OK' && direct) {
 			const hasN = new URL(direct.url).searchParams.has('n')
-			console.log(`              n-param=${hasN}  CDN(range 1MB, client UA): ${await cdnRange(direct.url, client.userAgent)}`)
-			return 'ok'
+			const cdn = await cdnRange(direct.url, client.userAgent)
+			console.log(`              n-param=${hasN}  CDN(range 4MB, client UA): ${cdn.summary}`)
+			if (cdn.ok) return 'ok'
 		}
-		if (status === 'LOGIN_REQUIRED') return 'bot-check'
+		if (status === 'LOGIN_REQUIRED') botChecked = true
 	}
-	return 'failed'
+	return botChecked ? 'bot-check' : 'failed'
 }
 
 async function probePlaylist() {
