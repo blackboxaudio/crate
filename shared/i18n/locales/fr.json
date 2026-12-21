@@ -413,6 +413,7 @@
 		"removeDownload": "Supprimer le téléchargement",
 		"downloadFailed": "Impossible de télécharger hors ligne",
 		"fetchError": "Impossible de récupérer les métadonnées à partir de cette URL",
+		"discogsAccessError": "Discogs n'accepte pas les requêtes de cette application pour le moment. Vérifiez si une mise à jour de l'application est disponible.",
 		"unsupportedUrl": "Cette URL n'est pas supportée",
 		"shareNoUrl": "Aucun lien trouvé dans le texte partagé",
 		"tracks": "Pistes",

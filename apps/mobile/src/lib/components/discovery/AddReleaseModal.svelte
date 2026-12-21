@@ -18,6 +18,7 @@
 		detectSourceType,
 		extractFirstUrl,
 	} from '$shared/utils/discoveryLinks'
+	import { fetchErrorKey } from '$shared/utils/discoveryErrors'
 	import { isAndroid } from '$shared/utils/platform'
 	import { readText } from '@tauri-apps/plugin-clipboard-manager'
 	import { formatDurationCompact } from '$shared/utils/format'
@@ -432,7 +433,7 @@
 					{:else if isOffline}
 						<p class="text-xs text-text-tertiary">{$translate('discovery.offlineQueueNotice')}</p>
 					{:else if fetchError}
-						<p class="text-xs text-danger">{$translate('discovery.fetchError')}</p>
+						<p class="text-xs text-danger">{$translate(fetchErrorKey(fetchError))}</p>
 					{/if}
 				{/snippet}
 			</FormSection>

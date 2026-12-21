@@ -154,6 +154,8 @@ These secrets are reused from the desktop release pipeline — no action needed:
 | `GCLOUD_IOS_OAUTH_CLIENT_ID` | iOS OAuth redirect scheme |
 | `GCLOUD_ANDROID_OAUTH_CLIENT_ID` | Android OAuth client |
 | `APPLE_TEAM_ID` | Apple team identifier |
+| `DISCOGS_CONSUMER_KEY` | Discogs application key (baked into the binary) |
+| `DISCOGS_CONSUMER_SECRET` | Discogs application secret (baked into the binary) |
 
 ## Release flow
 

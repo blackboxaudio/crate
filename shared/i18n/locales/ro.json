@@ -413,6 +413,7 @@
 		"removeDownload": "Elimină descărcarea",
 		"downloadFailed": "Descărcarea pentru offline a eșuat",
 		"fetchError": "Nu s-au putut prelua metadatele din acest URL",
+		"discogsAccessError": "Discogs nu acceptă momentan cereri de la această aplicație. Verifică dacă există o actualizare a aplicației.",
 		"unsupportedUrl": "Acest URL nu este suportat",
 		"shareNoUrl": "Nicio legătură găsită în textul partajat",
 		"tracks": "Melodii",

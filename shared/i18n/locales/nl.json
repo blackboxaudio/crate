@@ -413,6 +413,7 @@
 		"removeDownload": "Download verwijderen",
 		"downloadFailed": "Kon niet downloaden voor offline",
 		"fetchError": "Kan metagegevens niet ophalen van deze URL",
+		"discogsAccessError": "Discogs accepteert momenteel geen verzoeken van deze app. Controleer of er een app-update is.",
 		"unsupportedUrl": "Deze URL wordt niet ondersteund",
 		"shareNoUrl": "Geen link gevonden in de gedeelde tekst",
 		"tracks": "Tracks",

@@ -413,6 +413,7 @@
 		"removeDownload": "Rimuovi download",
 		"downloadFailed": "Impossibile scaricare per offline",
 		"fetchError": "Impossibile recuperare i metadati da questo URL",
+		"discogsAccessError": "Discogs al momento non accetta richieste da questa app. Controlla se è disponibile un aggiornamento dell'app.",
 		"unsupportedUrl": "Questo URL non è supportato",
 		"shareNoUrl": "Nessun link trovato nel testo condiviso",
 		"tracks": "Tracce",

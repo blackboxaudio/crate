@@ -413,6 +413,7 @@
 		"removeDownload": "Usuń pobranie",
 		"downloadFailed": "Nie udało się pobrać do użytku offline",
 		"fetchError": "Nie udało się pobrać metadanych z tego adresu URL",
+		"discogsAccessError": "Discogs obecnie nie przyjmuje żądań z tej aplikacji. Sprawdź, czy jest dostępna aktualizacja aplikacji.",
 		"unsupportedUrl": "Ten adres URL nie jest obsługiwany",
 		"shareNoUrl": "Nie znaleziono łącza w udostępnionym tekście",
 		"tracks": "Ścieżki",

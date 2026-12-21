@@ -1,7 +1,7 @@
 use crate::error::{CrateError, Result};
 
 use super::youtube::parse_youtube_url;
-use super::{is_compilation, FetchedMetadata, FetchedTrack};
+use super::{discogs_auth, is_compilation, FetchedMetadata, FetchedTrack};
 
 // =============================================================================
 // Discogs
@@ -100,17 +100,21 @@ pub(super) fn parse_discogs_duration(s: &str) -> Option<i64> {
 
 /// Send a GET to a Discogs API endpoint with status-code validation.
 ///
-/// Returns the parsed JSON body, or a descriptive error for rate-limiting (429),
-/// other non-success status codes, or Discogs-level `message` errors.
+/// Returns the parsed JSON body, or a descriptive error for a missing or rejected
+/// credential, rate-limiting (429), other non-success status codes, or Discogs-level `message` errors.
 async fn discogs_api_get(client: &reqwest::Client, url: &str) -> Result<serde_json::Value> {
     let response = client
         .get(url)
         .header("User-Agent", "CrateApp/0.1")
+        .header("Authorization", discogs_auth::authorization()?)
         .send()
         .await
         .map_err(|e| CrateError::Discovery(format!("Discogs API request failed: {e}")))?;
 
     let status = response.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        return Err(discogs_auth::rejected());
+    }
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
         return Err(CrateError::Discovery(
             "Discogs API rate limit exceeded — please wait a moment and try again".into(),

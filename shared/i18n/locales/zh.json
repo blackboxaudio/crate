@@ -413,6 +413,7 @@
 		"removeDownload": "删除下载",
 		"downloadFailed": "无法下载以供离线使用",
 		"fetchError": "无法从此URL获取元数据",
+		"discogsAccessError": "Discogs 目前不接受来自此应用的请求。请检查应用更新。",
 		"unsupportedUrl": "不支持此URL",
 		"shareNoUrl": "在共享文本中未找到链接",
 		"tracks": "曲目",

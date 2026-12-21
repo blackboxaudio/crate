@@ -8,8 +8,12 @@
 //   node scripts/yt-probe.mjs                 # default sample of videos
 //   node scripts/yt-probe.mjs dQw4w9WgXcQ …   # specific video ids
 //
+// Discogs needs DISCOGS_CONSUMER_KEY and DISCOGS_CONSUMER_SECRET, or src-tauri/discogs.config.json.
+//
 // Keep CLIENTS in sync with `YT_CLIENTS` in youtube.rs. When every client fails, diff that table
 // against yt-dlp's `INNERTUBE_CLIENTS` (yt_dlp/extractor/youtube/_base.py) first.
+
+import { readFileSync } from 'node:fs'
 
 const SOCS = 'SOCS=CAISNJAgJB'
 const CLIENTS = [
@@ -151,8 +155,32 @@ async function probePlaylist() {
 	return legacy.length + lockups.length > 0 ? 'ok' : 'failed'
 }
 
+// Same precedence as bake_discogs_config in src-tauri/build.rs.
+function discogsAuthorization() {
+	let config = {}
+	try {
+		config = JSON.parse(readFileSync(new URL('../src-tauri/discogs.config.json', import.meta.url), 'utf8'))
+	} catch {
+		// No local config: the environment has to provide the credential.
+	}
+	const key = process.env.DISCOGS_CONSUMER_KEY?.trim() || config.consumer_key?.trim()
+	const secret = process.env.DISCOGS_CONSUMER_SECRET?.trim() || config.consumer_secret?.trim()
+	return key && secret ? `Discogs key=${key}, secret=${secret}` : null
+}
+
 async function probeDiscogs() {
-	const res = await fetch(`https://api.discogs.com/releases/${DISCOGS_RELEASE}`, { headers: { 'User-Agent': 'CrateApp/0.1' } })
+	const authorization = discogsAuthorization()
+	if (!authorization) {
+		console.log(`discogs release ${DISCOGS_RELEASE}: not checked, no credential`)
+		return 'missing-credential'
+	}
+	const res = await fetch(`https://api.discogs.com/releases/${DISCOGS_RELEASE}`, {
+		headers: { 'User-Agent': 'CrateApp/0.1', Authorization: authorization },
+	})
+	if (res.status === 401) {
+		console.log(`discogs release ${DISCOGS_RELEASE}: Discogs rejected the credential (HTTP 401)`)
+		return 'failed'
+	}
 	if (!res.ok) {
 		console.log(`discogs release ${DISCOGS_RELEASE}: HTTP ${res.status}`)
 		return 'failed'
@@ -184,8 +212,17 @@ console.log('\nsummary:', results)
 const failed = Object.values(results).filter((r) => r === 'failed').length
 const botChecks = Object.values(results).filter((r) => r === 'bot-check').length
 if (failed) {
-	console.log('RESULT: BROKEN — compare YT_CLIENTS with yt-dlp INNERTUBE_CLIENTS')
+	const onlyDiscogs = failed === 1 && results.discogs === 'failed'
+	console.log(
+		onlyDiscogs
+			? 'RESULT: BROKEN — Discogs only, see its line above'
+			: 'RESULT: BROKEN — compare YT_CLIENTS with yt-dlp INNERTUBE_CLIENTS'
+	)
 	process.exit(1)
+}
+if (results.discogs === 'missing-credential') {
+	console.log('RESULT: MISSING CREDENTIAL — set DISCOGS_CONSUMER_KEY and DISCOGS_CONSUMER_SECRET')
+	process.exit(3)
 }
 if (botChecks === videos.length) {
 	console.log('RESULT: INCONCLUSIVE — every video hit the bot check from this IP')

@@ -12,13 +12,16 @@
 //! A failure whose message starts with `INCONCLUSIVE` is YouTube's bot check rejecting the
 //! caller's IP (common for datacenter ranges) rather than a protocol change; the workflow
 //! reports those as warnings instead of opening an issue.
+//!
+//! The Discogs canary needs a credential at build time (see `discogs_auth.rs`); without one it
+//! fails with `MISSING_CREDENTIAL`, which the workflow reports as a setup problem.
 
 use super::discogs::fetch_discogs;
 use super::youtube::{
     build_yt_client_with_config, extract_playlist_videos, fetch_yt_player_response_with_config,
     parse_playlist_header, parse_yt_initial_data, yt_session, YT_CLIENTS,
 };
-use super::{build_client, fetch_metadata, YT_CONSENT_COOKIE};
+use super::{build_client, discogs_auth, fetch_metadata, YT_CONSENT_COOKIE};
 use crate::error::{CrateError, Result};
 use crate::proxy::download_stream_to_disk;
 use crate::services::discovery::streams::{
@@ -292,6 +295,9 @@ async fn canary_youtube_playlist_page() {
 #[tokio::test]
 #[ignore]
 async fn canary_discogs_release_videos() {
+    if let Err(e) = discogs_auth::authorization() {
+        panic!("{e}");
+    }
     let client = build_client().expect("client");
     let fetched = fetch_discogs(&client, CANARY_DISCOGS_RELEASE)
         .await

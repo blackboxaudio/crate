@@ -33,6 +33,9 @@ jobs:
       - name: Run probe
         id: probe
         continue-on-error: true
+        env:
+          DISCOGS_CONSUMER_KEY: ${{ secrets.DISCOGS_CONSUMER_KEY }}
+          DISCOGS_CONSUMER_SECRET: ${{ secrets.DISCOGS_CONSUMER_SECRET }}
         run: |
           set -o pipefail
           node scripts/yt-probe.mjs 2>&1 | tee probe.log
@@ -45,6 +48,10 @@ jobs:
           elif grep -q "^RESULT: INCONCLUSIVE" probe.log; then
             echo "verdict=inconclusive" >> "$GITHUB_OUTPUT"
             echo "::warning::YouTube's bot check rejected the runner's IP; probe inconclusive. Run \`node scripts/yt-probe.mjs\` from a residential connection to confirm."
+          elif grep -q "^RESULT: MISSING CREDENTIAL" probe.log; then
+            echo "verdict=missing-credential" >> "$GITHUB_OUTPUT"
+            echo "::error::Discogs was not checked: set the DISCOGS_CONSUMER_KEY and DISCOGS_CONSUMER_SECRET repository secrets."
+            exit 1
           else
             echo "verdict=broken" >> "$GITHUB_OUTPUT"
           fi
@@ -62,7 +69,8 @@ jobs:
             echo "The scheduled live probe failed on $(date -u +%Y-%m-%d). Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
             echo
             echo "Reproduce locally with \`node scripts/yt-probe.mjs\`, then confirm against the app's own code with \`cd src-tauri && cargo test --features desktop -- --ignored canary_\`."
-            echo "First stop for the fix: diff \`YT_CLIENTS\` in \`src-tauri/src/services/discovery/metadata/youtube.rs\` against yt-dlp's \`INNERTUBE_CLIENTS\` (\`yt_dlp/extractor/youtube/_base.py\`)."
+            echo "If Discogs rejected the credential, check the application in Black Box Audio's Discogs developer settings and the \`DISCOGS_CONSUMER_*\` secrets. Released builds carry the same credential, so they are broken too."
+            echo "For YouTube, the first stop for the fix: diff \`YT_CLIENTS\` in \`src-tauri/src/services/discovery/metadata/youtube.rs\` against yt-dlp's \`INNERTUBE_CLIENTS\` (\`yt_dlp/extractor/youtube/_base.py\`)."
             echo
             echo '```'
             tail -40 probe.log
@@ -110,6 +118,8 @@ jobs:
         continue-on-error: true
         env:
           SOURCE: ${{ matrix.source }}
+          DISCOGS_CONSUMER_KEY: ${{ secrets.DISCOGS_CONSUMER_KEY }}
+          DISCOGS_CONSUMER_SECRET: ${{ secrets.DISCOGS_CONSUMER_SECRET }}
         run: |
           set -o pipefail
           filter="canary_$(echo "$SOURCE" | tr '[:upper:]' '[:lower:]')"
@@ -121,8 +131,14 @@ jobs:
         run: |
           if [ "${{ steps.canary.outcome }}" = "success" ]; then
             echo "Rust canaries passed"
-          elif grep -q "INCONCLUSIVE" canary.log && ! grep -q "protocol change\|broken client\|renderer changed\|header shape changed\|Discogs" canary.log; then
+          elif [ "${{ matrix.source }}" = "YouTube" ] && grep -q "INCONCLUSIVE" canary.log && ! grep -q "protocol change\|broken client\|renderer changed\|header shape changed" canary.log; then
             echo "::warning::YouTube bot check rejected the runner's IP; Rust canary inconclusive."
+          elif grep -q "no Discogs credential in this build" canary.log; then
+            echo "::error::Discogs was not checked: set the DISCOGS_CONSUMER_KEY and DISCOGS_CONSUMER_SECRET repository secrets."
+            exit 1
+          elif grep -q "Discogs rejected this app's credential" canary.log; then
+            echo "::error::Discogs rejected the credential. Released builds carry the same one, so Discogs imports are broken for users."
+            exit 1
           else
             echo "::error::Rust canaries failed: ${{ matrix.source }} import or previews are broken. See the canary step for details."
             exit 1

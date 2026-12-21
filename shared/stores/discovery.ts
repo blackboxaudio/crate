@@ -15,6 +15,8 @@ import type {
 } from '../types'
 import * as discoveryApi from '../api/discovery'
 import * as followApi from '../api/follow'
+import { translate } from '../i18n'
+import { isDiscogsAccessError } from '../utils/discoveryErrors'
 import { sortDiscoveryReleases } from '../utils/sorting'
 import {
 	cycleTriState,
@@ -318,7 +320,13 @@ function createDiscoveryStore() {
 				return release
 			} catch (error) {
 				toastStore.error(
-					typeof error === 'string' ? error : error instanceof Error ? error.message : 'Failed to refresh metadata'
+					isDiscogsAccessError(error)
+						? get(translate)('discovery.discogsAccessError')
+						: typeof error === 'string'
+							? error
+							: error instanceof Error
+								? error.message
+								: 'Failed to refresh metadata'
 				)
 				return null
 			} finally {

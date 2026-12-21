@@ -413,6 +413,7 @@
 		"removeDownload": "İndirmeyi Kaldır",
 		"downloadFailed": "Çevrimdışı için indirilemedi",
 		"fetchError": "Bu URL'den meta veri indirmesi başarısız",
+		"discogsAccessError": "Discogs şu anda bu uygulamadan gelen istekleri kabul etmiyor. Uygulama güncellemesi olup olmadığını kontrol edin.",
 		"unsupportedUrl": "Bu URL desteklenmiyor",
 		"shareNoUrl": "Paylaşılan metinde bağlantı bulunamadı",
 		"tracks": "Şarkılar",

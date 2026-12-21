@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed adding, refreshing, and following Discogs releases, artists, and labels, which stopped working when Discogs began requiring every request to be authenticated; no Discogs account is needed
+
 ## [0.3.2] - 2026-12-21
 
 ### Changed
