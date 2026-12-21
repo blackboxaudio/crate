@@ -798,14 +798,22 @@ mobileUIStore.subscribe((s) => {
 
 // iOS keeps the keyboard up while a field has focus, and tapping a row doesn't take focus away — so a
 // search box left focused behind a pushed screen leaves the keyboard covering that screen. Unlike the
-// search reset above, this does count the release detail.
-const screenIdentity = (s: MobileUIState) => `${navIdentity(s)}|${s.detailReleaseId}`
-let prevScreenIdentity = screenIdentity(initialState)
+// search reset above, this does count the release detail, settings and the full player. Only opening
+// (a deeper stack) or switching tabs blurs: a screen finishing its close — the release detail clears
+// after its slide-out — must not steal focus the user has already put back on the search box.
+const screenDepth = (s: MobileUIState) =>
+	[s.detailPlaylistId, s.detailTagId, s.detailFollowSourceId, s.detailReleaseId].filter(Boolean).length +
+	s.playlistFolderTrail.length +
+	Number(s.settingsOpen) +
+	Number(s.playerExpanded)
+let prevScreenDepth = screenDepth(initialState)
+let prevScreenTab = initialState.activeTab
 mobileUIStore.subscribe((s) => {
-	const identity = screenIdentity(s)
-	if (identity === prevScreenIdentity) return
-	prevScreenIdentity = identity
-	if (isInputFocused()) (document.activeElement as HTMLElement).blur()
+	const depth = screenDepth(s)
+	const opened = depth > prevScreenDepth || s.activeTab !== prevScreenTab
+	prevScreenDepth = depth
+	prevScreenTab = s.activeTab
+	if (opened && isInputFocused()) (document.activeElement as HTMLElement).blur()
 })
 
 export const activeTab = derived(mobileUIStore, ($s) => $s.activeTab)
